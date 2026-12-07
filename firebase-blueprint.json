@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User workspace profile, seeding status, and cloud backup retention preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Authenticated Firebase UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email" },
+        "seeded": { "type": "boolean", "description": "Whether starter records were initialized" },
+        "autoUpload": { "type": "boolean", "description": "Auto upload cloud backup toggle" },
+        "autoDownload": { "type": "boolean", "description": "Auto download cloud backup toggle" },
+        "retentionMode": { "type": "string", "enum": ["older_than_days", "keep_last_n"] },
+        "retentionDays": { "type": "integer", "description": "Days before auto-deleting old cloud backups" },
+        "retentionKeepLast": { "type": "integer", "description": "Number of recent cloud backups to retain" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "email", "seeded", "autoUpload", "autoDownload", "retentionMode", "retentionDays", "retentionKeepLast", "createdAt", "updatedAt"]
+    },
+    "AaishaCategory": {
+      "title": "AaishaCategory",
+      "description": "Inventory product category supporting main/sub hierarchy, default VAT rate, sorting, and active status.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "parentCategoryId": { "type": "string" },
+        "parentGroupName": { "type": "string" },
+        "description": { "type": "string" },
+        "defaultTaxRatePercent": { "type": "number" },
+        "sortOrder": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "parentCategoryId", "parentGroupName", "description", "defaultTaxRatePercent", "sortOrder", "active", "createdAt", "updatedAt"]
+    },
+    "AaishaProduct": {
+      "title": "AaishaProduct",
+      "description": "Inventory product stored in a specific warehouse with 5-tier pricing, category link, supplier link, and VAT config.",
+      "type": "object",
+      "properties": {
+        "sku": { "type": "string" },
+        "barcodes": { "type": "array", "items": { "type": "string" }, "description": "Multi-barcode list for product lookup" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "mainGroup": { "type": "string" },
+        "subGroup": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "supplierName": { "type": "string" },
+        "costPrice": { "type": "number" },
+        "sellPrice": { "type": "number" },
+        "wholesalePrice": { "type": "number" },
+        "superWholesalePrice": { "type": "number" },
+        "minSellPrice": { "type": "number" },
+        "taxRatePercent": { "type": "number" },
+        "taxInclusive": { "type": "boolean" },
+        "warehouse": { "type": "string", "enum": ["مخزن فرعي المحل", "مخزن رئيسي"] },
+        "originCountry": { "type": "string" },
+        "shelfLocation": { "type": "string" },
+        "quantity": { "type": "number" },
+        "minQuantity": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sku", "barcodes", "name", "category", "costPrice", "sellPrice", "warehouse", "quantity", "minQuantity", "createdAt", "updatedAt"]
+    },
+    "AaishaCustomer": {
+      "title": "AaishaCustomer",
+      "description": "Store customer with pricing tier and balance.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "pricingType": { "type": "string", "enum": ["قطاعي", "جملة", "جملة الجملة"] },
+        "openingBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "phone", "pricingType", "openingBalance", "createdAt", "updatedAt"]
+    },
+    "AaishaSupplier": {
+      "title": "AaishaSupplier",
+      "description": "Store supplier with contact info, tax number, active status, and credit/debit balance.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "email": { "type": "string" },
+        "taxNumber": { "type": "string" },
+        "notes": { "type": "string" },
+        "balance": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "phone", "address", "balance", "createdAt", "updatedAt"]
+    },
+    "AaishaFinanceEntry": {
+      "title": "AaishaFinanceEntry",
+      "description": "Financial ledger record linked to Main Auto, Cash, or InstaPay treasury vaults.",
+      "type": "object",
+      "properties": {
+        "kind": { "type": "string", "enum": ["income", "expense", "purchase", "return"] },
+        "invoiceNumber": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "partyName": { "type": "string" },
+        "notes": { "type": "string" },
+        "vault": { "type": "string", "enum": ["الخزينة التلقائية الرئيسية", "خزنة كاش", "خزنة انستا باي"] },
+        "entryDateMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kind", "title", "amount", "partyName", "notes", "entryDateMillis", "createdAt", "updatedAt"]
+    },
+    "AaishaSaleTransaction": {
+      "title": "AaishaSaleTransaction",
+      "description": "Point of sale completed transaction supporting cash, InstaPay, credit, and delivery modes.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string" },
+        "invoiceType": { "type": "string", "enum": ["فاتورة بيع", "فاتورة ضريبية", "بيع سريع", "أمر تسليم", "عرض سعر"] },
+        "customerName": { "type": "string" },
+        "paymentType": { "type": "string", "enum": ["نقدي", "كاش", "انستا باي", "آجل", "بنكي", "دليفري"] },
+        "vault": { "type": "string", "enum": ["الخزينة التلقائية الرئيسية", "خزنة كاش", "خزنة انستا باي"] },
+        "deliveryPhone": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "deliveryFee": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "discount": { "type": "number" },
+        "total": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "itemsSummary": { "type": "string" },
+        "saleDateMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerName", "paymentType", "subtotal", "discount", "total", "itemsSummary", "saleDateMillis", "createdAt", "updatedAt"]
+    },
+    "AaishaCloudBackup": {
+      "title": "AaishaCloudBackup",
+      "description": "Cloud JSON snapshot stored in Firestore for one-tap restore.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "accountEmail": { "type": "string" },
+        "itemCount": { "type": "integer" },
+        "payloadJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "accountEmail", "itemCount", "payloadJson", "createdAt", "updatedAt"]
+    },
+    "AaishaEmployee": {
+      "title": "AaishaEmployee",
+      "description": "Employee record with HR payroll (penalties, advances, profit share, working days), leave tracking, and hiring document paths.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string" },
+        "name": { "type": "string" },
+        "jobTitle": { "type": "string" },
+        "department": { "type": "string" },
+        "roleType": { "type": "string", "enum": ["موظف", "بائع"] },
+        "phone": { "type": "string" },
+        "nationalId": { "type": "string" },
+        "baseSalary": { "type": "number" },
+        "bonus": { "type": "number" },
+        "deductions": { "type": "number" },
+        "penalties": { "type": "number" },
+        "advances": { "type": "number" },
+        "profitSharePercent": { "type": "number" },
+        "profitShareAmount": { "type": "number" },
+        "employeeExpense": { "type": "number" },
+        "workingDays": { "type": "integer" },
+        "monthDays": { "type": "integer" },
+        "leaveUnit": { "type": "string", "enum": ["أيام", "شهور"] },
+        "leaveDuration": { "type": "integer" },
+        "leaveNotes": { "type": "string" },
+        "leaveRequestDocPath": { "type": "string" },
+        "payoutStatus": { "type": "string", "enum": ["تم القبض", "معلق"] },
+        "hireDate": { "type": "string" },
+        "attendanceScore": { "type": "integer" },
+        "performanceRating": { "type": "integer" },
+        "status": { "type": "string", "enum": ["نشط", "إجازة", "متوقف"] },
+        "notes": { "type": "string" },
+        "docIdFrontPath": { "type": "string" },
+        "docIdBackPath": { "type": "string" },
+        "docCriminalPath": { "type": "string" },
+        "docBirthPath": { "type": "string" },
+        "docEducationPath": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "name", "jobTitle", "department", "phone", "nationalId", "baseSalary", "bonus", "deductions", "hireDate", "attendanceScore", "performanceRating", "status", "notes", "docIdFrontPath", "docIdBackPath", "docCriminalPath", "docBirthPath", "docEducationPath", "createdAt", "updatedAt"]
+    },
+    "AaishaInstallmentContract": {
+      "title": "AaishaInstallmentContract",
+      "description": "Protected installment sale contract with guarantor, clauses acceptance, and schedule tracking.",
+      "type": "object",
+      "properties": {
+        "contractNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "customerNationalId": { "type": "string" },
+        "productName": { "type": "string" },
+        "totalPrice": { "type": "number" },
+        "downPayment": { "type": "number" },
+        "interestRate": { "type": "number" },
+        "monthsCount": { "type": "integer" },
+        "monthlyAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "paidInstallments": { "type": "integer" },
+        "guarantorName": { "type": "string" },
+        "guarantorNationalId": { "type": "string" },
+        "guarantorPhone": { "type": "string" },
+        "guarantorAddress": { "type": "string" },
+        "guaranteeType": { "type": "string", "enum": ["إيصالات أمانة", "شيك بنكي", "بطاقة رقم قومي", "ضامن حكومي"] },
+        "lateFeePercent": { "type": "number" },
+        "graceDays": { "type": "integer" },
+        "clausesAccepted": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["نشط", "مكتمل", "متأخر"] },
+        "contractDateMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contractNumber", "customerName", "customerPhone", "customerNationalId", "productName", "totalPrice", "downPayment", "interestRate", "monthsCount", "monthlyAmount", "paidAmount", "remainingAmount", "paidInstallments", "guarantorName", "guarantorNationalId", "guarantorPhone", "guarantorAddress", "guaranteeType", "lateFeePercent", "graceDays", "clausesAccepted", "status", "contractDateMillis", "createdAt", "updatedAt"]
+    },
+    "AaishaReturnRecord": {
+      "title": "AaishaReturnRecord",
+      "description": "Protected customer or supplier return record with verification clauses.",
+      "type": "object",
+      "properties": {
+        "returnType": { "type": "string", "enum": ["مرتجع عميل", "مرتجع مورد"] },
+        "invoiceRef": { "type": "string" },
+        "partyName": { "type": "string" },
+        "itemsSummary": { "type": "string" },
+        "totalAmount": { "type": "number" },
+        "reason": { "type": "string" },
+        "restockToWarehouse": { "type": "boolean" },
+        "supervisorConfirmed": { "type": "boolean" },
+        "returnDateMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["returnType", "invoiceRef", "partyName", "itemsSummary", "totalAmount", "reason", "restockToWarehouse", "supervisorConfirmed", "returnDateMillis", "createdAt", "updatedAt"]
+    },
+    "AaishaExpense": {
+      "title": "AaishaExpense",
+      "description": "Categorized operating expense deducted from a linked treasury vault.",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "number" },
+        "vault": { "type": "string", "enum": ["الخزينة التلقائية الرئيسية", "خزنة كاش", "خزنة انستا باي"] },
+        "notes": { "type": "string" },
+        "expenseDateMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["category", "title", "amount", "vault", "notes", "expenseDateMillis", "createdAt", "updatedAt"]
+    },
+    "AaishaAdminUser": {
+      "title": "AaishaAdminUser",
+      "description": "Operator/Admin role with granular permissions for login, settings, suppliers, and full control.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "pinOrPass": { "type": "string" },
+        "canLogin": { "type": "boolean" },
+        "canAccessSettings": { "type": "boolean" },
+        "canAccessSuppliers": { "type": "boolean" },
+        "fullControl": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "displayName", "pinOrPass", "canLogin", "canAccessSettings", "canAccessSuppliers", "fullControl", "isActive", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workspace configuration and backup retention policy"
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/AaishaCategory" },
+      "description": "Inventory categories and subcategories"
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/AaishaProduct" },
+      "description": "Products across warehouses"
+    },
+    "/users/{userId}/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/AaishaCustomer" },
+      "description": "Customer directory and balances"
+    },
+    "/users/{userId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/AaishaSupplier" },
+      "description": "Supplier directory and balances"
+    },
+    "/users/{userId}/finance_entries/{entryId}": {
+      "schema": { "$ref": "#/entities/AaishaFinanceEntry" },
+      "description": "Financial ledger entries across vaults"
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/AaishaSaleTransaction" },
+      "description": "POS sales transactions"
+    },
+    "/users/{userId}/cloud_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/AaishaCloudBackup" },
+      "description": "Cloud backup snapshots"
+    },
+    "/users/{userId}/employees/{employeeId}": {
+      "schema": { "$ref": "#/entities/AaishaEmployee" },
+      "description": "Employees directory, payroll, leave tracking, and hiring documents"
+    },
+    "/users/{userId}/installments/{installmentId}": {
+      "schema": { "$ref": "#/entities/AaishaInstallmentContract" },
+      "description": "Installment contracts and guarantor records"
+    },
+    "/users/{userId}/returns/{returnId}": {
+      "schema": { "$ref": "#/entities/AaishaReturnRecord" },
+      "description": "Protected customer and supplier return records"
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/AaishaExpense" },
+      "description": "Categorized operating expenses"
+    },
+    "/users/{userId}/admin_users/{adminId}": {
+      "schema": { "$ref": "#/entities/AaishaAdminUser" },
+      "description": "Operator/Admin role permissions"
+    }
+  }
+}

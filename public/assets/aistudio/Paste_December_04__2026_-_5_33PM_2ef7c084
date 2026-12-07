@@ -1,0 +1,2734 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:get/get.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// ============================================================================
+// 1. الثوابت والنماذج (Constants & Models)
+// ============================================================================
+
+const String kRequiredActivationSerial = '01044335944';
+const String kDeveloperMenuPin = '112233';
+const String kFormatFiveStagePin = '1122';
+
+class AaishaProduct {
+  final String id;
+  final String sku;
+  final List<String> barcodes; // دعم أكثر من رقم باركود للصنف الواحد
+  final String name;
+  final String category;
+  final double costPrice;
+  final double sellPrice;
+  final String warehouse;
+  final double quantity;
+  final double minQuantity;
+
+  const AaishaProduct({
+    required this.id,
+    required this.sku,
+    this.barcodes = const [],
+    required this.name,
+    this.category = 'عام',
+    required this.costPrice,
+    required this.sellPrice,
+    this.warehouse = 'مخزن فرعي المحل',
+    this.quantity = 1.0,
+    this.minQuantity = 2.0,
+  });
+
+  List<String> get allCodes {
+    final set = <String>{};
+    if (sku.trim().isNotEmpty) set.add(sku.trim());
+    for (final b in barcodes) {
+      if (b.trim().isNotEmpty) set.add(b.trim());
+    }
+    return set.toList();
+  }
+
+  bool matchesCodeOrName(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    if (name.toLowerCase().contains(q) || category.toLowerCase().contains(q)) {
+      return true;
+    }
+    return allCodes.any((c) => c.toLowerCase().contains(q));
+  }
+
+  double get totalCost => costPrice * quantity;
+  double get totalSell => sellPrice * quantity;
+  double get expectedProfit => totalSell - totalCost;
+  double get marginPercent =>
+      totalSell <= 0 ? 0.0 : (expectedProfit / totalSell) * 100.0;
+
+  String get stockStatus {
+    if (quantity <= 0) return 'نفذ';
+    if (quantity <= minQuantity) return 'منخفض';
+    return 'متوفر';
+  }
+
+  AaishaProduct copyWith({
+    String? id,
+    String? sku,
+    List<String>? barcodes,
+    String? name,
+    String? category,
+    double? costPrice,
+    double? sellPrice,
+    String? warehouse,
+    double? quantity,
+    double? minQuantity,
+  }) {
+    return AaishaProduct(
+      id: id ?? this.id,
+      sku: sku ?? this.sku,
+      barcodes: barcodes ?? this.barcodes,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      costPrice: costPrice ?? this.costPrice,
+      sellPrice: sellPrice ?? this.sellPrice,
+      warehouse: warehouse ?? this.warehouse,
+      quantity: quantity ?? this.quantity,
+      minQuantity: minQuantity ?? this.minQuantity,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'sku': sku,
+        'barcodes': barcodes,
+        'name': name,
+        'category': category,
+        'costPrice': costPrice,
+        'sellPrice': sellPrice,
+        'warehouse': warehouse,
+        'quantity': quantity,
+        'minQuantity': minQuantity,
+      };
+
+  factory AaishaProduct.fromMap(Map<dynamic, dynamic> map) {
+    final rawBarcodes = map['barcodes'];
+    final listBarcodes = rawBarcodes is List
+        ? rawBarcodes.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
+        : <String>[];
+    final skuStr = (map['sku'] ?? '').toString();
+    if (skuStr.isNotEmpty && !listBarcodes.contains(skuStr)) {
+      listBarcodes.insert(0, skuStr);
+    }
+    return AaishaProduct(
+      id: (map['id'] ?? '').toString(),
+      sku: skuStr,
+      barcodes: listBarcodes,
+      name: (map['name'] ?? '').toString(),
+      category: (map['category'] ?? 'عام').toString(),
+      costPrice: double.tryParse((map['costPrice'] ?? 0).toString()) ?? 0.0,
+      sellPrice: double.tryParse((map['sellPrice'] ?? 0).toString()) ?? 0.0,
+      warehouse: (map['warehouse'] ?? 'مخزن فرعي المحل').toString(),
+      quantity: double.tryParse((map['quantity'] ?? 0).toString()) ?? 0.0,
+      minQuantity:
+          double.tryParse((map['minQuantity'] ?? 2).toString()) ?? 2.0,
+    );
+  }
+}
+
+class AaishaCustomer {
+  final String code;
+  final String name;
+  final String phone;
+  final String pricingType;
+  final double openingBalance;
+
+  const AaishaCustomer({
+    required this.code,
+    required this.name,
+    this.phone = '',
+    this.pricingType = 'قطاعي',
+    this.openingBalance = 0.0,
+  });
+
+  AaishaCustomer copyWith({
+    String? code,
+    String? name,
+    String? phone,
+    String? pricingType,
+    double? openingBalance,
+  }) {
+    return AaishaCustomer(
+      code: code ?? this.code,
+      name: name ?? this.name,
+      phone: phone ?? this.phone,
+      pricingType: pricingType ?? this.pricingType,
+      openingBalance: openingBalance ?? this.openingBalance,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'code': code,
+        'name': name,
+        'phone': phone,
+        'pricingType': pricingType,
+        'openingBalance': openingBalance,
+      };
+
+  factory AaishaCustomer.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaCustomer(
+      code: (map['code'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      phone: (map['phone'] ?? '').toString(),
+      pricingType: (map['pricingType'] ?? 'قطاعي').toString(),
+      openingBalance:
+          double.tryParse((map['openingBalance'] ?? 0).toString()) ?? 0.0,
+    );
+  }
+}
+
+class AaishaSupplier {
+  final String code;
+  final String name;
+  final String phone;
+  final String address;
+  final double balance;
+
+  const AaishaSupplier({
+    required this.code,
+    required this.name,
+    this.phone = '',
+    this.address = '',
+    this.balance = 0.0,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'code': code,
+        'name': name,
+        'phone': phone,
+        'address': address,
+        'balance': balance,
+      };
+
+  factory AaishaSupplier.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaSupplier(
+      code: (map['code'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      phone: (map['phone'] ?? '').toString(),
+      address: (map['address'] ?? '').toString(),
+      balance: double.tryParse((map['balance'] ?? 0).toString()) ?? 0.0,
+    );
+  }
+}
+
+class AaishaFinanceEntry {
+  final String id;
+  final String kind; // 'income' | 'expense' | 'purchase' | 'return'
+  final String title;
+  final double amount;
+  final String partyName;
+  final String notes;
+  final DateTime date;
+
+  const AaishaFinanceEntry({
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.amount,
+    this.partyName = '',
+    this.notes = '',
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'kind': kind,
+        'title': title,
+        'amount': amount,
+        'partyName': partyName,
+        'notes': notes,
+        'date': date.toIso8601String(),
+      };
+
+  factory AaishaFinanceEntry.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaFinanceEntry(
+      id: (map['id'] ?? '').toString(),
+      kind: (map['kind'] ?? 'expense').toString(),
+      title: (map['title'] ?? '').toString(),
+      amount: double.tryParse((map['amount'] ?? 0).toString()) ?? 0.0,
+      partyName: (map['partyName'] ?? '').toString(),
+      notes: (map['notes'] ?? '').toString(),
+      date: DateTime.tryParse((map['date'] ?? '').toString()) ?? DateTime.now(),
+    );
+  }
+}
+
+class AaishaSaleInvoice {
+  final int number;
+  final String customerName;
+  final String paymentType; // 'نقدي' | 'آجل' | 'بنكي'
+  final List> items;
+  final double discount;
+  final double total;
+  final DateTime date;
+
+  const AaishaSaleInvoice({
+    required this.number,
+    required this.customerName,
+    this.paymentType = 'نقدي',
+    required this.items,
+    this.discount = 0.0,
+    required this.total,
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'number': number,
+        'customerName': customerName,
+        'paymentType': paymentType,
+        'items': items,
+        'discount': discount,
+        'total': total,
+        'date': date.toIso8601String(),
+      };
+
+  factory AaishaSaleInvoice.fromMap(Map<dynamic, dynamic> map) {
+    final rawItems = map['items'];
+    return AaishaSaleInvoice(
+      number: int.tryParse((map['number'] ?? 1).toString()) ?? 1,
+      customerName: (map['customerName'] ?? 'نقدي').toString(),
+      paymentType: (map['paymentType'] ?? 'نقدي').toString(),
+      items: rawItems is List
+          ? rawItems.map((e) => Map<String, dynamic>.from(e as Map)).toList()
+          : [],
+      discount: double.tryParse((map['discount'] ?? 0).toString()) ?? 0.0,
+      total: double.tryParse((map['total'] ?? 0).toString()) ?? 0.0,
+      date: DateTime.tryParse((map['date'] ?? '').toString()) ?? DateTime.now(),
+    );
+  }
+}
+
+// ============================================================================
+// 2. متحكم النظام والترخيص والبيانات (AaishaSystemController)
+// ============================================================================
+
+class AaishaSystemController extends GetxController {
+  static const String shopWarehouse = 'مخزن فرعي المحل';
+  static const String mainWarehouse = 'مخزن رئيسي';
+
+  static const String _kActivated = 'aaisha_is_activated_v2';
+  static const String _kSerial = 'aaisha_serial_v2';
+  static const String _kLicenseType = 'aaisha_license_type_v2'; // سنوي | نص سنوي | شهري
+  static const String _kLicenseExpiry = 'aaisha_license_expiry_v2';
+  static const String _kTrialRenewals = 'aaisha_trial_renewals_v2';
+  static const String _kPermissionsOpen = 'aaisha_permissions_open_v2';
+
+  static const String _kProducts = 'aaisha_products_v2';
+  static const String _kCustomers = 'aaisha_customers_v2';
+  static const String _kSuppliers = 'aaisha_suppliers_v2';
+  static const String _kFinance = 'aaisha_finance_v2';
+  static const String _kSales = 'aaisha_sales_v2';
+
+  final RxBool isActivated = false.obs;
+  final RxString activeSerial = ''.obs;
+  final RxString licenseType = 'شهري'.obs; // سنوي | نص سنوي | شهري
+  final Rx<DateTime> licenseExpiry =
+      DateTime.now().add(const Duration(days: 30)).obs;
+  final RxInt trialRenewalsCount = 1.obs;
+  final RxBool permissionsUnlocked = true.obs;
+
+  final RxList<AaishaProduct> products = <AaishaProduct>[].obs;
+  final RxList<AaishaCustomer> customers = <AaishaCustomer>[].obs;
+  final RxList<AaishaSupplier> suppliers = <AaishaSupplier>[].obs;
+  final RxList<AaishaFinanceEntry> financeEntries = <AaishaFinanceEntry>[].obs;
+  final RxList<AaishaSaleInvoice> salesInvoices = <AaishaSaleInvoice>[].obs;
+
+  Box get _box => Hive.box('prefs_box');
+
+  @override
+  void onInit() {
+    super.onInit();
+    loadSystemAndData();
+  }
+
+  void loadSystemAndData() {
+    isActivated.value = _box.get(_kActivated, defaultValue: false) == true;
+    activeSerial.value = _box.get(_kSerial, defaultValue: '').toString();
+    licenseType.value =
+        _box.get(_kLicenseType, defaultValue: 'شهري').toString();
+    final expRaw = _box.get(_kLicenseExpiry)?.toString();
+    licenseExpiry.value = DateTime.tryParse(expRaw ?? '') ??
+        DateTime.now().add(const Duration(days: 30));
+    trialRenewalsCount.value =
+        int.tryParse((_box.get(_kTrialRenewals, defaultValue: 1)).toString()) ??
+            1;
+    permissionsUnlocked.value =
+        _box.get(_kPermissionsOpen, defaultValue: true) == true;
+
+    final pRaw = _box.get(_kProducts);
+    if (pRaw is List && pRaw.isNotEmpty) {
+      products.assignAll(
+        pRaw.whereType().map((m) => AaishaProduct.fromMap(m)),
+      );
+    } else {
+      products.assignAll([
+        const AaishaProduct(
+          id: 'p-101',
+          sku: '50064861',
+          barcodes: ['50064861', '6221001001'],
+          name: 'فازلين شفاف اصلي',
+          category: 'عناية',
+          costPrice: 75.0,
+          sellPrice: 100.0,
+          warehouse: shopWarehouse,
+          quantity: 6.0,
+          minQuantity: 2.0,
+        ),
+        const AaishaProduct(
+          id: 'p-102',
+          sku: '50064862',
+          barcodes: ['50064862', '6221001002'],
+          name: 'فازلين شفاف اصلي',
+          category: 'عناية',
+          costPrice: 70.0,
+          sellPrice: 100.0,
+          warehouse: mainWarehouse,
+          quantity: 20.0,
+          minQuantity: 5.0,
+        ),
+      ]);
+      _save(_kProducts, products.map((e) => e.toMap()).toList());
+    }
+
+    final cRaw = _box.get(_kCustomers);
+    if (cRaw is List && cRaw.isNotEmpty) {
+      customers.assignAll(
+        cRaw.whereType().map((m) => AaishaCustomer.fromMap(m)),
+      );
+    } else {
+      customers.assignAll([
+        const AaishaCustomer(
+          code: '1001',
+          name: 'عميل نقدي',
+          phone: '',
+          pricingType: 'قطاعي',
+          openingBalance: 0.0,
+        ),
+        const AaishaCustomer(
+          code: '1002',
+          name: 'مؤسسة الفجر',
+          phone: '01044335944',
+          pricingType: 'جملة',
+          openingBalance: 850.0,
+        ),
+      ]);
+      _save(_kCustomers, customers.map((e) => e.toMap()).toList());
+    }
+
+    final sRaw = _box.get(_kSuppliers);
+    if (sRaw is List && sRaw.isNotEmpty) {
+      suppliers.assignAll(
+        sRaw.whereType().map((m) => AaishaSupplier.fromMap(m)),
+      );
+    } else {
+      suppliers.assignAll([
+        const AaishaSupplier(
+          code: '10002',
+          name: 'محمود بروتين',
+          phone: '',
+          address: '',
+          balance: 0.0,
+        ),
+        const AaishaSupplier(
+          code: '10001',
+          name: 'مورد داخلي',
+          phone: '0',
+          address: '',
+          balance: 0.0,
+        ),
+      ]);
+      _save(_kSuppliers, suppliers.map((e) => e.toMap()).toList());
+    }
+
+    final fRaw = _box.get(_kFinance);
+    financeEntries.assignAll(
+      fRaw is List
+          ? fRaw.whereType().map((m) => AaishaFinanceEntry.fromMap(m))
+          : [],
+    );
+
+    final slRaw = _box.get(_kSales);
+    salesInvoices.assignAll(
+      slRaw is List
+          ? slRaw.whereType().map((m) => AaishaSaleInvoice.fromMap(m))
+          : [],
+    );
+  }
+
+  Future<void> _save(String key, dynamic val) async => _box.put(key, val);
+
+  /// تفعيل البرنامج بالسريل الإجباري من 11 رقم: 01044335944
+  Future<bool> activateWithSerial(String serialInput) async {
+    final clean = serialInput.trim();
+    if (clean.length != 11 || clean != kRequiredActivationSerial) {
+      return false;
+    }
+    isActivated.value = true;
+    activeSerial.value = clean;
+    permissionsUnlocked.value = true;
+    await _save(_kActivated, true);
+    await _save(_kSerial, clean);
+    await _save(_kPermissionsOpen, true);
+    return true;
+  }
+
+  /// تعيين نظام الترخيص (سنوي / نص سنوي / شهري)
+  Future<void> setLicensePlan(String plan) async {
+    licenseType.value = plan;
+    int days = 30;
+    if (plan == 'سنوي') days = 365;
+    if (plan == 'نص سنوي') days = 182;
+    licenseExpiry.value = DateTime.now().add(Duration(days: days));
+    await _save(_kLicenseType, plan);
+    await _save(_kLicenseExpiry, licenseExpiry.value.toIso8601String());
+  }
+
+  /// تجديد فترة التجربة مرة أخرى وفتح كافة الصلاحيات
+  Future<void> renewTrialAndOpenPermissions() async {
+    int days = 30;
+    if (licenseType.value == 'سنوي') days = 365;
+    if (licenseType.value == 'نص سنوي') days = 182;
+
+    trialRenewalsCount.value += 1;
+    permissionsUnlocked.value = true;
+    licenseExpiry.value = DateTime.now().add(Duration(days: days));
+
+    await _save(_kTrialRenewals, trialRenewalsCount.value);
+    await _save(_kPermissionsOpen, true);
+    await _save(_kLicenseExpiry, licenseExpiry.value.toIso8601String());
+  }
+
+  /// البحث عن صنف بالباركود أو الكود أو الاسم
+  AaishaProduct? findProductByCodeOrName(String input, {String? warehouse}) {
+    final q = input.trim().toLowerCase();
+    if (q.isEmpty) return null;
+
+    final pool = warehouse == null
+        ? products
+        : products.where((p) => p.warehouse == warehouse).toList();
+
+    for (final p in pool) {
+      if (p.allCodes.any((c) => c.toLowerCase() == q)) return p;
+    }
+    for (final p in pool) {
+      if (p.allCodes.any((c) => c.toLowerCase().contains(q)) ||
+          p.name.toLowerCase().contains(q)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  /// إضافة أو تحديث صنف مع تعدد أرقام الباركود
+  Future<void> upsertProductWithBarcodes({
+    String? existingId,
+    required String name,
+    required String category,
+    required double costPrice,
+    required double sellPrice,
+    required String warehouse,
+    required double quantity,
+    required List<String> barcodes,
+  }) async {
+    final cleanBarcodes = barcodes
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    final primarySku = cleanBarcodes.isNotEmpty
+        ? cleanBarcodes.first
+        : '${DateTime.now().millisecondsSinceEpoch}'.substring(5);
+
+    if (existingId != null) {
+      final idx = products.indexWhere((p) => p.id == existingId);
+      if (idx != -1) {
+        products[idx] = products[idx].copyWith(
+          sku: primarySku,
+          barcodes: cleanBarcodes,
+          name: name,
+          category: category,
+          costPrice: costPrice,
+          sellPrice: sellPrice,
+          warehouse: warehouse,
+          quantity: quantity,
+        );
+        products.refresh();
+        await _save(_kProducts, products.map((e) => e.toMap()).toList());
+        return;
+      }
+    }
+
+    products.insert(
+      0,
+      AaishaProduct(
+        id: 'p-${DateTime.now().microsecondsSinceEpoch}',
+        sku: primarySku,
+        barcodes: cleanBarcodes,
+        name: name,
+        category: category,
+        costPrice: costPrice,
+        sellPrice: sellPrice,
+        warehouse: warehouse,
+        quantity: quantity,
+      ),
+    );
+    products.refresh();
+    await _save(_kProducts, products.map((e) => e.toMap()).toList());
+  }
+
+  Future<void> addBarcodeToProduct(String productId, String newBarcode) async {
+    final b = newBarcode.trim();
+    if (b.isEmpty) return;
+    final idx = products.indexWhere((p) => p.id == productId);
+    if (idx == -1) return;
+    final current = products[idx];
+    final nextBarcodes = {...current.barcodes, b}.toList();
+    products[idx] = current.copyWith(
+      sku: current.sku.isEmpty ? b : current.sku,
+      barcodes: nextBarcodes,
+    );
+    products.refresh();
+    await _save(_kProducts, products.map((e) => e.toMap()).toList());
+  }
+
+  Future<void> saveSaleInvoice({
+    required String customerName,
+    required String paymentType,
+    required List> items,
+    required double discount,
+  }) async {
+    final subtotal = items.fold<double>(
+      0.0,
+      (s, row) =>
+          s +
+          ((double.tryParse(row['price'].toString()) ?? 0.0) *
+              (double.tryParse(row['qty'].toString()) ?? 1.0)),
+    );
+    final total = (subtotal - discount).clamp(0.0, double.infinity);
+    final nextNum = salesInvoices.length + 1;
+
+    final inv = AaishaSaleInvoice(
+      number: nextNum,
+      customerName: customerName,
+      paymentType: paymentType,
+      items: items,
+      discount: discount,
+      total: total,
+      date: DateTime.now(),
+    );
+
+    salesInvoices.insert(0, inv);
+    salesInvoices.refresh();
+    await _save(_kSales, salesInvoices.map((e) => e.toMap()).toList());
+
+    // خصم الكميات من المخزن الفرعي
+    for (final row in items) {
+      final pName = (row['name'] ?? '').toString();
+      final q = double.tryParse(row['qty'].toString()) ?? 0.0;
+      final pIdx = products.indexWhere((p) => p.name == pName);
+      if (pIdx != -1 && q > 0) {
+        final p = products[pIdx];
+        products[pIdx] =
+            p.copyWith(quantity: (p.quantity - q).clamp(0.0, double.infinity));
+      }
+    }
+    products.refresh();
+    await _save(_kProducts, products.map((e) => e.toMap()).toList());
+
+    financeEntries.add(
+      AaishaFinanceEntry(
+        id: 'SAL-$nextNum-${DateTime.now().millisecondsSinceEpoch}',
+        kind: 'income',
+        title: 'فاتورة بيع #$nextNum ($paymentType) - $customerName',
+        amount: total,
+        partyName: customerName,
+        date: inv.date,
+      ),
+    );
+    financeEntries.refresh();
+    await _save(_kFinance, financeEntries.map((e) => e.toMap()).toList());
+  }
+
+  Future<void> recordFinanceOperation({
+    required String kind,
+    required String title,
+    required double amount,
+    required String partyName,
+    String notes = '',
+    DateTime? date,
+  }) async {
+    financeEntries.add(
+      AaishaFinanceEntry(
+        id: '${kind.toUpperCase()}-${DateTime.now().millisecondsSinceEpoch}',
+        kind: kind,
+        title: title,
+        amount: amount,
+        partyName: partyName,
+        notes: notes,
+        date: date ?? DateTime.now(),
+      ),
+    );
+    financeEntries.refresh();
+    await _save(_kFinance, financeEntries.map((e) => e.toMap()).toList());
+  }
+
+  /// حذف أو نقل بيانات محددة بعلامات الاختيار كل قسم على حدة
+  Future<void> deleteSelectedDataSections({
+    required bool delProducts,
+    required bool delCustomers,
+    required bool delSuppliers,
+    required bool delSales,
+    required bool delFinance,
+  }) async {
+    if (delProducts) {
+      products.clear();
+      await _save(_kProducts, []);
+    }
+    if (delCustomers) {
+      customers.clear();
+      await _save(_kCustomers, []);
+    }
+    if (delSuppliers) {
+      suppliers.clear();
+      await _save(_kSuppliers, []);
+    }
+    if (delSales) {
+      salesInvoices.clear();
+      await _save(_kSales, []);
+    }
+    if (delFinance) {
+      financeEntries.clear();
+      await _save(_kFinance, []);
+    }
+  }
+
+  Future<File> exportSelectedDataSections({
+    required bool incProducts,
+    required bool incCustomers,
+    required bool incSuppliers,
+    required bool incSales,
+    required bool incFinance,
+  }) async {
+    final map = <String, dynamic>{
+      'app': 'aaisha-soft',
+      'exportedAt': DateTime.now().toIso8601String(),
+      'licenseType': licenseType.value,
+      'sections': {
+        if (incProducts) 'products': products.map((e) => e.toMap()).toList(),
+        if (incCustomers) 'customers': customers.map((e) => e.toMap()).toList(),
+        if (incSuppliers) 'suppliers': suppliers.map((e) => e.toMap()).toList(),
+        if (incSales) 'sales': salesInvoices.map((e) => e.toMap()).toList(),
+        if (incFinance) 'finance': financeEntries.map((e) => e.toMap()).toList(),
+      },
+    };
+    final dir = await getApplicationDocumentsDirectory();
+    final stamp =
+        DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
+    final file = File('${dir.path}/aaisha_selected_transfer_$stamp.json');
+    await file.writeAsString(const JsonEncoder.withIndent('  ').convert(map));
+    await Share.shareXFiles([XFile(file.path)],
+        text: 'نقل بيانات aaisha-soft');
+    return file;
+  }
+
+  /// فورمات وهيكلة وتنسيق الداتا من جديد بعد اجتياز 5 مراحل حماية وباسورد 1122
+  Future<void> formatAndRestructureDatabase() async {
+    products.clear();
+    customers.assignAll([
+      const AaishaCustomer(
+        code: '1001',
+        name: 'عميل نقدي',
+        pricingType: 'قطاعي',
+        openingBalance: 0.0,
+      ),
+    ]);
+    suppliers.assignAll([
+      const AaishaSupplier(
+        code: '10001',
+        name: 'مورد داخلي',
+        phone: '0',
+        address: '',
+        balance: 0.0,
+      ),
+    ]);
+    salesInvoices.clear();
+    financeEntries.clear();
+
+    await _save(_kProducts, []);
+    await _save(_kCustomers, customers.map((e) => e.toMap()).toList());
+    await _save(_kSuppliers, suppliers.map((e) => e.toMap()).toList());
+    await _save(_kSales, []);
+    await _save(_kFinance, []);
+    await _save('aaisha_structured_at_v2', DateTime.now().toIso8601String());
+  }
+}
+
+// ============================================================================
+// 3. قارئ باركود تفاعلي متاح في كل الشاشات (AaishaBarcodeScannerDialog)
+// ============================================================================
+
+Future<String?> showAaishaBarcodeScanner({
+  String title = 'قارئ الباركود',
+  String hint = 'امسح أو أدخل رقم الباركود...',
+}) async {
+  final ctrl = TextEditingController();
+  final sampleBarcodes = ['50064861', '6221001001', '50064862', '6221001002'];
+
+  return Get.dialog<String>(
+    Directionality(
+      textDirection: TextDirection.rtl,
+      child: AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: Row(
+          children: [
+            const Icon(Icons.qr_code_scanner_rounded, color: Color(0xFF1D4ED8)),
+            const SizedBox(width: 8),
+            Text(title,
+                style:
+                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.text,
+              decoration: InputDecoration(
+                labelText: hint,
+                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.qr_code_2_rounded),
+              ),
+              onSubmitted: (v) {
+                if (v.trim().isNotEmpty) Get.back(result: v.trim());
+              },
+            ),
+            const SizedBox(height: 10),
+            const Text('أكواد سريعة للتجربة:',
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: sampleBarcodes
+                  .map(
+                    (code) => ActionChip(
+                      label: Text(code, style: const TextStyle(fontSize: 12)),
+                      onPressed: () => Get.back(result: code),
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Get.back(), child: const Text('إلغاء')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1D4ED8),
+                foregroundColor: Colors.white),
+            onPressed: () {
+              if (ctrl.text.trim().isNotEmpty) {
+                Get.back(result: ctrl.text.trim());
+              }
+            },
+            child: const Text('تأكيد الكود'),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
+// ============================================================================
+// 4. شاشة القفل والتفعيل الإجباري بالسريل 01044335944
+// (بدون تعديل كلمة السر من شاشة القفل، مع منع الدخول بدون تسجيل فعلي)
+// ============================================================================
+
+class AaishaActivationLockScreen extends StatefulWidget {
+  const AaishaActivationLockScreen({super.key});
+
+  @override
+  State<AaishaActivationLockScreen> createState() =>
+      _AaishaActivationLockScreenState();
+}
+
+class _AaishaActivationLockScreenState extends State<AaishaActivationLockScreen>
+    with SingleTickerProviderStateMixin {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final TextEditingController _serialCtrl = TextEditingController();
+  late final AnimationController _titleAnim;
+  String _errorMsg = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _titleAnim = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    )..repeat(reverse: true);
+    if (_sys.activeSerial.value.isNotEmpty) {
+      _serialCtrl.text = _sys.activeSerial.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleAnim.dispose();
+    _serialCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _tryEnter() async {
+    final ok = await _sys.activateWithSerial(_serialCtrl.text);
+    if (ok) {
+      Get.offAllNamed('/pos');
+    } else {
+      setState(() {
+        _errorMsg =
+            'الدخول مرفوض! يجب إدخال السريل الصحيح المكون من 11 رقم (01044335944) لتفعيل البرنامج.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF070C17),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // اسم التطبيق المتحرك aaisha-soft
+                FadeTransition(
+                  opacity:
+                      Tween<double>(begin: 0.55, end: 1.0).animate(_titleAnim),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF111B33),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFFF59E0B)),
+                    ),
+                    child: const Text(
+                      'aaisha-soft',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 28,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // إعلان واضح بحجم الشاشة وبخط عريض
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1E3A8A), Color(0xFF0F172A)],
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: Colors.white24),
+                  ),
+                  child: const Column(
+                    children: [
+                      Text(
+                        'عائشة سوفت للبرمجيات',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 25,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'هاتف: 01030550754',
+                        style: TextStyle(
+                          color: Color(0xFFFDE047),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        'واتساب ودعم: 01044335944',
+                        style: TextStyle(
+                          color: Color(0xFF4ADE80),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'ثقة - امان - سرعة - محاسب ذكي ومطور',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+
+                // صندوق التفعيل بالسريل الإجباري (11 رقم)
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF111B33),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'تسجيل وتفعيل البرنامج (سريل من 11 رقم)',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'لا يمكن دخول التطبيق بدون تسجيل فعلي بالسريل: 01044335944',
+                        style: TextStyle(color: Colors.white70, fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _serialCtrl,
+                        keyboardType: TextInputType.number,
+                        maxLength: 11,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 2,
+                        ),
+                        decoration: InputDecoration(
+                          filled: true,
+                          fillColor: const Color(0xFF070C17),
+                          labelText: 'سريل التفعيل (11 رقم)',
+                          labelStyle: const TextStyle(color: Colors.white60),
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(12)),
+                        ),
+                      ),
+                      if (_errorMsg.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          _errorMsg,
+                          style: const TextStyle(
+                              color: Colors.redAccent,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13),
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        height: 50,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF16A34A),
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14)),
+                          ),
+                          icon: const Icon(Icons.verified_user_rounded),
+                          label: const Text(
+                            'تفعيل ودخول التطبيق',
+                            style: TextStyle(
+                                fontSize: 16, fontWeight: FontWeight.bold),
+                          ),
+                          onPressed: _tryEnter,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 5. شاشة البيع الرئيسية مع زر الإعدادات وواجهة أزرار الاختيار وزر الباركود
+// ============================================================================
+
+class AaishaPosScreen extends StatefulWidget {
+  const AaishaPosScreen({super.key});
+
+  @override
+  State<AaishaPosScreen> createState() => _AaishaPosScreenState();
+}
+
+class _AaishaPosScreenState extends State<AaishaPosScreen> {
+  static const Color _blueTop = Color(0xFF1E40AF);
+  static const Color _blueBottom = Color(0xFF2563EB);
+  static const Color _gold = Color(0xFFD9A62E);
+
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _discountCtrl =
+      TextEditingController(text: '0.00');
+
+  String _selectedCustomer = 'نقدي';
+  String _selectedPaymentType = 'نقدي'; // نقدي | آجل | بنكي
+  String _selectedWarehouse = AaishaSystemController.shopWarehouse;
+  final List> _cart = [];
+  double _discount = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_sys.isActivated.value) {
+        Get.offAllNamed('/lock');
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _discountCtrl.dispose();
+    super.dispose();
+  }
+
+  double get _subtotal => _cart.fold<double>(
+        0.0,
+        (s, r) =>
+            s +
+            ((double.tryParse(r['price'].toString()) ?? 0.0) *
+                (double.tryParse(r['qty'].toString()) ?? 1.0)),
+      );
+
+  double get _netTotal => (_subtotal - _discount).clamp(0.0, double.infinity);
+
+  void _addProductToCart(AaishaProduct p) {
+    setState(() {
+      final idx = _cart.indexWhere((r) => r['name'] == p.name);
+      if (idx != -1) {
+        _cart[idx]['qty'] = (double.tryParse(_cart[idx]['qty'].toString()) ?? 1.0) + 1.0;
+      } else {
+        _cart.add({
+          'id': p.id,
+          'name': p.name,
+          'price': p.sellPrice,
+          'qty': 1.0,
+        });
+      }
+    });
+  }
+
+  Future<void> _scanBarcodeIntoPos() async {
+    final code = await showAaishaBarcodeScanner(
+      title: 'مسح باركود في شاشة البيع',
+    );
+    if (code == null || code.isEmpty) return;
+
+    final found = _sys.findProductByCodeOrName(code);
+    if (found != null) {
+      _addProductToCart(found);
+      Get.snackbar('تمت الإضافة', '${found.name} ($code)',
+          backgroundColor: const Color(0xFF16A34A), colorText: Colors.white);
+    } else {
+      Get.snackbar('غير موجود', 'لم يتم العثور على صنف بالباركود $code',
+          backgroundColor: const Color(0xFFDC2626), colorText: Colors.white);
+    }
+  }
+
+  Future<void> _completeSale() async {
+    if (_cart.isEmpty) {
+      Get.snackbar('تنبيه', 'أضف أصنافاً إلى الفاتورة أولاً',
+          backgroundColor: const Color(0xFFDC2626), colorText: Colors.white);
+      return;
+    }
+    await _sys.saveSaleInvoice(
+      customerName: _selectedCustomer,
+      paymentType: _selectedPaymentType,
+      items: List>.from(_cart),
+      discount: _discount,
+    );
+    setState(() {
+      _cart.clear();
+      _discount = 0.0;
+      _discountCtrl.text = '0.00';
+    });
+    Get.snackbar('تم الحفظ', 'تم حفظ فاتورة البيع بنجاح',
+        backgroundColor: const Color(0xFF16A34A), colorText: Colors.white);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final invNum = _sys.salesInvoices.length + 1;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF3F6FB),
+        body: Column(
+          children: [
+            // الشريط العلوي مع زر الإعدادات وزر حفظ الفاتورة
+            Container(
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(colors: [_blueTop, _blueBottom]),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                  child: Row(
+                    children: [
+                      // زر الإعدادات المباشر
+                      IconButton(
+                        tooltip: 'الإعدادات',
+                        icon: const Icon(Icons.settings, color: Colors.white),
+                        onPressed: () => Get.toNamed('/settings'),
+                      ),
+                      // زر الباركود المعمم
+                      IconButton(
+                        tooltip: 'قارئ الباركود',
+                        icon: const Icon(Icons.qr_code_scanner_rounded,
+                            color: Colors.amberAccent),
+                        onPressed: _scanBarcodeIntoPos,
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: _gold,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          'فاتورة #$invNum',
+                          style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'فاتورة بيع',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // واجهة أزرار الاختيار السريع والتنقل بين الشاشات
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    _navChoice('البيع', '/pos', active: true),
+                    _navChoice('الأصناف والباركود', '/products'),
+                    _navChoice('المخازن', '/inventory'),
+                    _navChoice('سداد عميل', '/customer_payment'),
+                    _navChoice('المرتجعات', '/returns'),
+                    _navChoice('المشتريات', '/purchases'),
+                    _navChoice('الموردين', '/suppliers'),
+                    _navChoice('الأرصدة', '/final_balances'),
+                  ],
+                ),
+              ),
+            ),
+
+            // شريط العميل ونوع الدفع والمخزن
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 10),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: _selectedCustomer,
+                          decoration: const InputDecoration(
+                            labelText: 'العميل',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: [
+                            'نقدي',
+                            ..._sys.customers.map((c) => c.name),
+                          ]
+                              .toSet()
+                              .map((n) =>
+                                  DropdownMenuItem(value: n, child: Text(n)))
+                              .toList(),
+                          onChanged: (v) {
+                            if (v != null) setState(() => _selectedCustomer = v);
+                          },
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<String>(
+                          value: _selectedPaymentType,
+                          decoration: const InputDecoration(
+                            labelText: 'نوع الدفع',
+                            isDense: true,
+                            border: OutlineInputBorder(),
+                          ),
+                          items: const [
+                            DropdownMenuItem(value: 'نقدي', child: Text('نقدي')),
+                            DropdownMenuItem(value: 'آجل', child: Text('آجل')),
+                            DropdownMenuItem(value: 'بنكي', child: Text('بنكي')),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) {
+                              setState(() => _selectedPaymentType = v);
+                            }
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _searchCtrl,
+                          decoration: InputDecoration(
+                            hintText: 'ابحث بالاسم أو رقم الباركود...',
+                            isDense: true,
+                            filled: true,
+                            fillColor: const Color(0xFFF8FAFC),
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(12)),
+                            suffixIcon: IconButton(
+                              icon: const Icon(Icons.add_circle,
+                                  color: _blueTop),
+                              onPressed: () {
+                                final p = _sys.findProductByCodeOrName(
+                                    _searchCtrl.text);
+                                if (p != null) {
+                                  _addProductToCart(p);
+                                  _searchCtrl.clear();
+                                }
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: _gold,
+                            foregroundColor: Colors.white),
+                        onPressed: _completeSale,
+                        child: const Text('حفظ',
+                            style: TextStyle(fontWeight: FontWeight.bold)),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // الأصناف المتاحة للاختيار السريع + سلة الفاتورة
+            Expanded(
+              child: Obx(() {
+                final list = _sys.products.toList();
+                return Column(
+                  children: [
+                    SizedBox(
+                      height: 84,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.all(8),
+                        itemCount: list.length,
+                        itemBuilder: (_, i) {
+                          final p = list[i];
+                          return Padding(
+                            padding: const EdgeInsets.only(left: 8),
+                            child: InkWell(
+                              onTap: () => _addProductToCart(p),
+                              child: Container(
+                                width: 150,
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: Colors.blue.shade100),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(p.name,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                            fontWeight: FontWeight.bold)),
+                                    Text(
+                                      '${p.sellPrice.toStringAsFixed(2)} • (${p.quantity.toInt()})',
+                                      style: const TextStyle(
+                                          color: _blueTop,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    Expanded(
+                      child: _cart.isEmpty
+                          ? const Center(
+                              child: Text('الفاتورة فارغة — اختر صنفاً أو امسح باركود'),
+                            )
+                          : ListView.builder(
+                              padding: const EdgeInsets.symmetric(horizontal: 12),
+                              itemCount: _cart.length,
+                              itemBuilder: (_, i) {
+                                final r = _cart[i];
+                                final q = double.tryParse(r['qty'].toString()) ??
+                                    1.0;
+                                final pr =
+                                    double.tryParse(r['price'].toString()) ??
+                                        0.0;
+                                return Card(
+                                  child: ListTile(
+                                    title: Text(r['name'].toString()),
+                                    subtitle: Text(
+                                        'الكمية: ${q.toInt()} × ${pr.toStringAsFixed(2)}'),
+                                    trailing: Text(
+                                      (q * pr).toStringAsFixed(2),
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.bold),
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                );
+              }),
+            ),
+
+            // الفوتر السفلي
+            Container(
+              color: _blueTop,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: SafeArea(
+                top: false,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('الإجمالي: ${_subtotal.toStringAsFixed(2)}',
+                        style: const TextStyle(color: Colors.white)),
+                    Text('الصافي: ${_netTotal.toStringAsFixed(2)}',
+                        style: const TextStyle(
+                            color: Color(0xFFFDE047),
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900)),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _navChoice(String label, String route, {bool active = false}) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: ChoiceChip(
+        label: Text(label, style: const TextStyle(fontSize: 12)),
+        selected: active,
+        selectedColor: _blueBottom,
+        labelStyle: TextStyle(color: active ? Colors.white : Colors.black87),
+        onSelected: (_) {
+          if (!active) Get.toNamed(route);
+        },
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 6. شاشة تسجيل الأصناف مع قارئ باركود وحفظ أكثر من باركود للصنف الواحد
+// ============================================================================
+
+class AaishaProductsBarcodeScreen extends StatefulWidget {
+  const AaishaProductsBarcodeScreen({super.key});
+
+  @override
+  State<AaishaProductsBarcodeScreen> createState() =>
+      _AaishaProductsBarcodeScreenState();
+}
+
+class _AaishaProductsBarcodeScreenState
+    extends State<AaishaProductsBarcodeScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _catCtrl = TextEditingController(text: 'عام');
+  final TextEditingController _costCtrl = TextEditingController();
+  final TextEditingController _sellCtrl = TextEditingController();
+  final TextEditingController _qtyCtrl = TextEditingController(text: '1');
+  final TextEditingController _barcodeInputCtrl = TextEditingController();
+
+  String _warehouse = AaishaSystemController.shopWarehouse;
+  final List<String> _barcodes = [];
+
+  Future<void> _scanAndAddBarcode() async {
+    final code = await showAaishaBarcodeScanner(
+      title: 'مسح باركود للصنف',
+      hint: 'أدخل أو امسح رقم الباركود لإضافته للصنف...',
+    );
+    if (code != null && code.trim().isNotEmpty) {
+      setState(() {
+        if (!_barcodes.contains(code.trim())) {
+          _barcodes.add(code.trim());
+        }
+      });
+    }
+  }
+
+  void _addTypedBarcode() {
+    final code = _barcodeInputCtrl.text.trim();
+    if (code.isEmpty) return;
+    setState(() {
+      if (!_barcodes.contains(code)) _barcodes.add(code);
+      _barcodeInputCtrl.clear();
+    });
+  }
+
+  Future<void> _saveProduct() async {
+    final name = _nameCtrl.text.trim();
+    final cost = double.tryParse(_costCtrl.text.trim()) ?? 0.0;
+    final sell = double.tryParse(_sellCtrl.text.trim()) ?? 0.0;
+    final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 1.0;
+
+    if (name.isEmpty || sell <= 0) {
+      Get.snackbar('تنبيه', 'أدخل اسم الصنف وسعر البيع',
+          backgroundColor: const Color(0xFFDC2626), colorText: Colors.white);
+      return;
+    }
+
+    await _sys.upsertProductWithBarcodes(
+      name: name,
+      category: _catCtrl.text.trim().isEmpty ? 'عام' : _catCtrl.text.trim(),
+      costPrice: cost,
+      sellPrice: sell,
+      warehouse: _warehouse,
+      quantity: qty,
+      barcodes: List<String>.from(_barcodes),
+    );
+
+    setState(() {
+      _nameCtrl.clear();
+      _costCtrl.clear();
+      _sellCtrl.clear();
+      _qtyCtrl.text = '1';
+      _barcodes.clear();
+    });
+
+    Get.snackbar('تم الحفظ', 'تم حفظ الصنف بكافة أرقام الباركود الخاصة به',
+        backgroundColor: const Color(0xFF16A34A), colorText: Colors.white);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF3F5FC),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF1E3A8A),
+          foregroundColor: Colors.white,
+          title: const Text('تسجيل الأصناف والباركود المتعدد'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: _scanAndAddBarcode,
+            ),
+          ],
+        ),
+        body: SingleChildScrollView(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      TextField(
+                        controller: _nameCtrl,
+                        decoration: const InputDecoration(
+                            labelText: 'اسم الصنف *',
+                            border: OutlineInputBorder()),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _costCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                  labelText: 'سعر التكلفة',
+                                  border: OutlineInputBorder()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: _sellCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                  labelText: 'سعر البيع *',
+                                  border: OutlineInputBorder()),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _qtyCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                  labelText: 'الكمية',
+                                  border: OutlineInputBorder()),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: DropdownButtonFormField<String>(
+                              value: _warehouse,
+                              decoration: const InputDecoration(
+                                  labelText: 'المخزن',
+                                  border: OutlineInputBorder()),
+                              items: const [
+                                DropdownMenuItem(
+                                    value: AaishaSystemController.shopWarehouse,
+                                    child: Text(
+                                        AaishaSystemController.shopWarehouse)),
+                                DropdownMenuItem(
+                                    value: AaishaSystemController.mainWarehouse,
+                                    child: Text(
+                                        AaishaSystemController.mainWarehouse)),
+                              ],
+                              onChanged: (v) {
+                                if (v != null) setState(() => _warehouse = v);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'أرقام الباركود الخاصة بالصنف (يمكن حفظ أكثر من باركود):',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              controller: _barcodeInputCtrl,
+                              decoration: const InputDecoration(
+                                hintText: 'أدخل رقم باركود...',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          IconButton.filled(
+                            onPressed: _addTypedBarcode,
+                            icon: const Icon(Icons.add),
+                          ),
+                          IconButton.filled(
+                            style: IconButton.styleFrom(
+                                backgroundColor: const Color(0xFF1E3A8A)),
+                            onPressed: _scanAndAddBarcode,
+                            icon: const Icon(Icons.qr_code_scanner_rounded),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: _barcodes
+                            .map(
+                              (b) => Chip(
+                                label: Text(b),
+                                onDeleted: () =>
+                                    setState(() => _barcodes.remove(b)),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 48,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF1E3A8A),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.save),
+                          label: const Text('حفظ الصنف وباركوداته',
+                              style: TextStyle(fontWeight: FontWeight.bold)),
+                          onPressed: _saveProduct,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Obx(() => Column(
+                    children: _sys.products
+                        .map(
+                          (p) => Card(
+                            child: ListTile(
+                              title: Text('${p.name} (${p.warehouse})'),
+                              subtitle: Text(
+                                  'الباركودات: ${p.allCodes.join(" | ")} • الكمية: ${p.quantity.toInt()}'),
+                              trailing: IconButton(
+                                icon: const Icon(Icons.qr_code_2_rounded,
+                                    color: Color(0xFF1E3A8A)),
+                                onPressed: () async {
+                                  final extra = await showAaishaBarcodeScanner(
+                                      title: 'إضافة باركود لـ ${p.name}');
+                                  if (extra != null) {
+                                    await _sys.addBarcodeToProduct(
+                                        p.id, extra);
+                                  }
+                                },
+                              ),
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  )),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 7. شاشة الإعدادات: التراخيص (سنوي/نص سنوي/شهري) + نقل وحذف بعلامات اختيار
+// + تجديد التجربة وفتح الصلاحيات + صفحة المطور
+// ============================================================================
+
+class AaishaSettingsScreen extends StatefulWidget {
+  const AaishaSettingsScreen({super.key});
+
+  @override
+  State<AaishaSettingsScreen> createState() => _AaishaSettingsScreenState();
+}
+
+class _AaishaSettingsScreenState extends State<AaishaSettingsScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+
+  bool _selProducts = true;
+  bool _selCustomers = false;
+  bool _selSuppliers = false;
+  bool _selSales = false;
+  bool _selFinance = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0A0F1E),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0A0F1E),
+          foregroundColor: Colors.white,
+          title: const Text('الإعدادات والتراخيص والبيانات'),
+        ),
+        body: Obx(() {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 1. نظام الترخيص: سنوي / نص سنوي / شهري
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141C33),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('نظام الترخيص',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: ['سنوي', 'نص سنوي', 'شهري'].map((plan) {
+                          final active = _sys.licenseType.value == plan;
+                          return Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 4),
+                              child: ChoiceChip(
+                                label: Text(plan),
+                                selected: active,
+                                selectedColor: const Color(0xFF2563EB),
+                                onSelected: (_) => _sys.setLicensePlan(plan),
+                              ),
+                            ),
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'الترخيص الحالي: ${_sys.licenseType.value} • الانتهاء: ${DateFormat('yyyy-MM-dd').format(_sys.licenseExpiry.value)}',
+                        style: const TextStyle(
+                            color: Colors.white70, fontSize: 12.5),
+                      ),
+                      const SizedBox(height: 10),
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF16A34A),
+                            foregroundColor: Colors.white),
+                        icon: const Icon(Icons.refresh_rounded),
+                        label: Text(
+                            'تجديد فترة التجربة وفتح الصلاحيات (مرات التجديد: ${_sys.trialRenewalsCount.value})'),
+                        onPressed: () async {
+                          await _sys.renewTrialAndOpenPermissions();
+                          Get.snackbar('تم التجديد',
+                              'تم تجديد فترة التجربة وفتح جميع الصلاحيات',
+                              backgroundColor: const Color(0xFF16A34A),
+                              colorText: Colors.white);
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // 2. التحكم في نقل وحذف بيانات التطبيق كل قسم على حدة بعلامات اختيار
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141C33),
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'نقل وحذف بيانات التطبيق (اختر الأقسام المطلوبة)',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.bold),
+                      ),
+                      CheckboxListTile(
+                        value: _selProducts,
+                        title: const Text('المخازن والأصناف',
+                            style: TextStyle(color: Colors.white)),
+                        onChanged: (v) =>
+                            setState(() => _selProducts = v ?? false),
+                      ),
+                      CheckboxListTile(
+                        value: _selCustomers,
+                        title: const Text('العملاء والسداد',
+                            style: TextStyle(color: Colors.white)),
+                        onChanged: (v) =>
+                            setState(() => _selCustomers = v ?? false),
+                      ),
+                      CheckboxListTile(
+                        value: _selSuppliers,
+                        title: const Text('الموردون',
+                            style: TextStyle(color: Colors.white)),
+                        onChanged: (v) =>
+                            setState(() => _selSuppliers = v ?? false),
+                      ),
+                      CheckboxListTile(
+                        value: _selSales,
+                        title: const Text('فواتير المبيعات',
+                            style: TextStyle(color: Colors.white)),
+                        onChanged: (v) =>
+                            setState(() => _selSales = v ?? false),
+                      ),
+                      CheckboxListTile(
+                        value: _selFinance,
+                        title: const Text(
+                            'القيود المالية والمشتريات والمرتجعات',
+                            style: TextStyle(color: Colors.white)),
+                        onChanged: (v) =>
+                            setState(() => _selFinance = v ?? false),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF2563EB),
+                                  foregroundColor: Colors.white),
+                              icon: const Icon(Icons.drive_file_move_rounded),
+                              label: const Text('نقل المحدد'),
+                              onPressed: () async {
+                                await _sys.exportSelectedDataSections(
+                                  incProducts: _selProducts,
+                                  incCustomers: _selCustomers,
+                                  incSuppliers: _selSuppliers,
+                                  incSales: _selSales,
+                                  incFinance: _selFinance,
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFFDC2626),
+                                  foregroundColor: Colors.white),
+                              icon: const Icon(Icons.delete_forever_rounded),
+                              label: const Text('حذف المحدد'),
+                              onPressed: () async {
+                                await _sys.deleteSelectedDataSections(
+                                  delProducts: _selProducts,
+                                  delCustomers: _selCustomers,
+                                  delSuppliers: _selSuppliers,
+                                  delSales: _selSales,
+                                  delFinance: _selFinance,
+                                );
+                                Get.snackbar('تم الحذف',
+                                    'تم حذف الأقسام المحددة بنجاح',
+                                    backgroundColor: const Color(0xFF16A34A),
+                                    colorText: Colors.white);
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // 3. صفحة المطور (وتحتوي على أداة الفورمات والهيكلة 5 مراحل بباسورد 1122)
+                Card(
+                  color: const Color(0xFF141C33),
+                  child: ListTile(
+                    leading: const Icon(Icons.developer_mode_rounded,
+                        color: Color(0xFFFACC15)),
+                    title: const Text('صفحة المطور وأداة الفورمات (5 مراحل)',
+                        style: TextStyle(
+                            color: Colors.white, fontWeight: FontWeight.bold)),
+                    subtitle: const Text(
+                        'تتضمن الفورمات وإعادة الهيكلة والتنسيق على 5 مراحل حماية بباسورد 1122',
+                        style: TextStyle(color: Colors.white60, fontSize: 12)),
+                    onTap: () => Get.toNamed('/developer'),
+                  ),
+                ),
+              ],
+            ),
+          );
+        }),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 8. صفحة المطور + أداة الفورمات والهيكلة والتنسيق على 5 مراحل بباسورد 1122
+// ============================================================================
+
+class AaishaDeveloperScreen extends StatefulWidget {
+  const AaishaDeveloperScreen({super.key});
+
+  @override
+  State<AaishaDeveloperScreen> createState() => _AaishaDeveloperScreenState();
+}
+
+class _AaishaDeveloperScreenState extends State<AaishaDeveloperScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final TextEditingController _devPinCtrl = TextEditingController();
+  final TextEditingController _formatPinCtrl = TextEditingController();
+
+  bool _devUnlocked = false;
+  int _completedStages = 0; // من 0 إلى 5
+
+  final List<String> _stagesTitles = const [
+    'المرحلة 1: التحقق من صلاحية المطور وإيقاف العمليات الجارية',
+    'المرحلة 2: أخذ لقطة تدقيق قبل الفورمات وإعادة الهيكلة',
+    'المرحلة 3: تفريغ السجلات القديمة وتنظيف المفاتيح',
+    'المرحلة 4: إعادة هيكلة وتنسيق جداول البيانات من جديد',
+    'المرحلة 5: تأكيد الباسورد الخاص (1122) وتطبيق التنفيذ النهائي',
+  ];
+
+  Future<void> _executeFiveStageFormat() async {
+    if (_completedStages < 5) {
+      Get.snackbar(
+          'تنبيه', 'يرجى إتمام المراحل الخمس أولاً قبل التنفيذ النهائي',
+          backgroundColor: const Color(0xFFD97706), colorText: Colors.white);
+      return;
+    }
+    if (_formatPinCtrl.text.trim() != kFormatFiveStagePin) {
+      Get.snackbar(
+          'مرفوض', 'باسورد الفورمات الخاص غير صحيح (المطلوب 1122)',
+          backgroundColor: const Color(0xFFDC2626), colorText: Colors.white);
+      return;
+    }
+
+    await _sys.formatAndRestructureDatabase();
+    _formatPinCtrl.clear();
+    setState(() => _completedStages = 0);
+
+    Get.snackbar(
+      'تم الفورمات والهيكلة',
+      'تمت إعادة هيكلة وتنسيق الداتا من جديد بنجاح بعد 5 مراحل حماية',
+      backgroundColor: const Color(0xFF16A34A),
+      colorText: Colors.white,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0A0F1E),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0A0F1E),
+          foregroundColor: Colors.white,
+          title: const Text('صفحة المطور'),
+        ),
+        body: !_devUnlocked
+            ? Padding(
+                padding: const EdgeInsets.all(18),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    TextField(
+                      controller: _devPinCtrl,
+                      keyboardType: TextInputType.number,
+                      obscureText: true,
+                      style: const TextStyle(color: Colors.white),
+                      decoration: const InputDecoration(
+                        labelText: 'أدخل رمز المطور (112233)',
+                        labelStyle: TextStyle(color: Colors.white70),
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    ElevatedButton(
+                      onPressed: () {
+                        if (_devPinCtrl.text.trim() == kDeveloperMenuPin) {
+                          setState(() => _devUnlocked = true);
+                        } else {
+                          Get.snackbar('خطأ', 'رمز المطور غير صحيح',
+                              backgroundColor: Colors.red,
+                              colorText: Colors.white);
+                        }
+                      },
+                      child: const Text('دخول صفحة المطور'),
+                    ),
+                  ],
+                ),
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF141C33),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: Colors.redAccent.withOpacity(0.5)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'أداة الفورمات والهيكلة والتنسيق (5 مراحل حماية)',
+                        style: TextStyle(
+                            color: Colors.amberAccent,
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 10),
+                      ...List.generate(_stagesTitles.length, (i) {
+                        final done = i < _completedStages;
+                        return CheckboxListTile(
+                          value: done,
+                          title: Text(_stagesTitles[i],
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 13)),
+                          onChanged: (v) {
+                            setState(() {
+                              if (v == true) {
+                                if (i == _completedStages) {
+                                  _completedStages = i + 1;
+                                }
+                              } else {
+                                _completedStages = i;
+                              }
+                            });
+                          },
+                        );
+                      }),
+                      const SizedBox(height: 10),
+                      TextField(
+                        controller: _formatPinCtrl,
+                        keyboardType: TextInputType.number,
+                        obscureText: true,
+                        style: const TextStyle(color: Colors.white),
+                        decoration: const InputDecoration(
+                          labelText: 'باسورد أداة الفورمات الخاص (1122)',
+                          labelStyle: TextStyle(color: Colors.white70),
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        height: 48,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFDC2626),
+                            foregroundColor: Colors.white,
+                          ),
+                          icon: const Icon(Icons.cleaning_services_rounded),
+                          label: const Text(
+                            'تنفيذ الفورمات وإعادة الهيكلة والتنسيق',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          onPressed: _executeFiveStageFormat,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 9. شاشات المخازن وسداد العميل والمرتجعات والمشتريات والموردين والأرصدة
+// ============================================================================
+
+class AaishaWarehousesScreen extends StatefulWidget {
+  const AaishaWarehousesScreen({super.key});
+
+  @override
+  State<AaishaWarehousesScreen> createState() => _AaishaWarehousesScreenState();
+}
+
+class _AaishaWarehousesScreenState extends State<AaishaWarehousesScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  String _wh = AaishaSystemController.shopWarehouse;
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF1D4ED8),
+          foregroundColor: Colors.white,
+          title: const Text('جرد المخازن'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: () async {
+                final code = await showAaishaBarcodeScanner();
+                if (code != null) {
+                  final p = _sys.findProductByCodeOrName(code);
+                  Get.snackbar(
+                      'نتيجة الباركود', p?.name ?? 'غير مسجل: $code');
+                }
+              },
+            ),
+          ],
+        ),
+        body: Obx(() {
+          final items =
+              _sys.products.where((p) => p.warehouse == _wh).toList();
+          final totalSell = items.fold(0.0, (s, p) => s + p.totalSell);
+          final totalCost = items.fold(0.0, (s, p) => s + p.totalCost);
+
+          return Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text(AaishaSystemController.shopWarehouse),
+                      selected: _wh == AaishaSystemController.shopWarehouse,
+                      onSelected: (_) => setState(
+                          () => _wh = AaishaSystemController.shopWarehouse),
+                    ),
+                  ),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text(AaishaSystemController.mainWarehouse),
+                      selected: _wh == AaishaSystemController.mainWarehouse,
+                      onSelected: (_) => setState(
+                          () => _wh = AaishaSystemController.mainWarehouse),
+                    ),
+                  ),
+                ],
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  'قيمة البيع: ${totalSell.toStringAsFixed(2)} • التكلفة: ${totalCost.toStringAsFixed(2)} • الربح: ${(totalSell - totalCost).toStringAsFixed(2)}',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: items.length,
+                  itemBuilder: (_, i) {
+                    final p = items[i];
+                    return ListTile(
+                      title: Text(p.name),
+                      subtitle: Text('الباركودات: ${p.allCodes.join(" | ")}'),
+                      trailing: Text('الكمية: ${p.quantity.toInt()}'),
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+        }),
+      ),
+    );
+  }
+}
+
+class AaishaCustomerPaymentScreen extends StatefulWidget {
+  const AaishaCustomerPaymentScreen({super.key});
+
+  @override
+  State<AaishaCustomerPaymentScreen> createState() =>
+      _AaishaCustomerPaymentScreenState();
+}
+
+class _AaishaCustomerPaymentScreenState
+    extends State<AaishaCustomerPaymentScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  AaishaCustomer? _customer;
+  String _method = 'نقدي';
+  final TextEditingController _amountCtrl = TextEditingController();
+  final TextEditingController _notesCtrl = TextEditingController();
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0A6B4A),
+          foregroundColor: Colors.white,
+          title: const Text('سداد عميل • تحصيل'),
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              DropdownButtonFormField<AaishaCustomer>(
+                value: _customer,
+                hint: const Text('اضغط لاختيار عميل'),
+                items: _sys.customers
+                    .map((c) => DropdownMenuItem(
+                        value: c,
+                        child: Text(
+                            '${c.name} (${c.openingBalance.toStringAsFixed(2)})')))
+                    .toList(),
+                onChanged: (c) => setState(() => _customer = c),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('نقدي'),
+                      selected: _method == 'نقدي',
+                      onSelected: (_) => setState(() => _method = 'نقدي'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ChoiceChip(
+                      label: const Text('بنكي'),
+                      selected: _method == 'بنكي',
+                      onSelected: (_) => setState(() => _method = 'بنكي'),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _amountCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                    labelText: 'المبلغ المسدد (ج.م)',
+                    border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _notesCtrl,
+                decoration: const InputDecoration(
+                    labelText: 'ملاحظات (اختياري)',
+                    border: OutlineInputBorder()),
+              ),
+              const Spacer(),
+              SizedBox(
+                width: double.infinity,
+                height: 50,
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFC79629),
+                      foregroundColor: Colors.white),
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('حفظ السداد'),
+                  onPressed: () async {
+                    final amt = double.tryParse(_amountCtrl.text.trim()) ?? 0;
+                    if (amt <= 0) return;
+                    await _sys.recordFinanceOperation(
+                      kind: 'income',
+                      title:
+                          'سداد عميل ($_method) - ${_customer?.name ?? 'نقدي'}',
+                      amount: amt,
+                      partyName: _customer?.name ?? 'نقدي',
+                      notes: _notesCtrl.text.trim(),
+                    );
+                    _amountCtrl.clear();
+                    _notesCtrl.clear();
+                    Get.snackbar('تم الحفظ', 'تم حفظ السداد بنجاح');
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AaishaReturnsScreen extends StatefulWidget {
+  const AaishaReturnsScreen({super.key});
+
+  @override
+  State<AaishaReturnsScreen> createState() => _AaishaReturnsScreenState();
+}
+
+class _AaishaReturnsScreenState extends State<AaishaReturnsScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final List<AaishaProduct> _lines = [];
+
+  @override
+  Widget build(BuildContext context) {
+    final total = _lines.fold(0.0, (s, p) => s + p.sellPrice);
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF153E90),
+          foregroundColor: Colors.white,
+          title: const Text('مرتجع عميل'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: () async {
+                final code = await showAaishaBarcodeScanner();
+                if (code != null) {
+                  final p = _sys.findProductByCodeOrName(code);
+                  if (p != null) setState(() => _lines.add(p));
+                }
+              },
+            ),
+            TextButton(
+              onPressed: () async {
+                if (_lines.isEmpty) return;
+                await _sys.recordFinanceOperation(
+                  kind: 'return',
+                  title: 'مرتجع عميل - نقدي',
+                  amount: total,
+                  partyName: 'نقدي',
+                );
+                setState(() => _lines.clear());
+                Get.snackbar('تم الحفظ', 'تم حفظ المرتجع');
+              },
+              child: const Text('حفظ', style: TextStyle(color: Colors.amber)),
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            ElevatedButton.icon(
+              icon: const Icon(Icons.add),
+              label: const Text('إضافة منتج'),
+              onPressed: () {
+                if (_sys.products.isNotEmpty) {
+                  setState(() => _lines.add(_sys.products.first));
+                }
+              },
+            ),
+            Expanded(
+              child: _lines.isEmpty
+                  ? const Center(child: Text('لا توجد منتجات في الفاتورة'))
+                  : ListView.builder(
+                      itemCount: _lines.length,
+                      itemBuilder: (_, i) => ListTile(
+                        title: Text(_lines[i].name),
+                        trailing: Text(_lines[i].sellPrice.toStringAsFixed(2)),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AaishaPurchasesScreen extends StatefulWidget {
+  const AaishaPurchasesScreen({super.key});
+
+  @override
+  State<AaishaPurchasesScreen> createState() => _AaishaPurchasesScreenState();
+}
+
+class _AaishaPurchasesScreenState extends State<AaishaPurchasesScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _costCtrl = TextEditingController();
+  final TextEditingController _qtyCtrl = TextEditingController(text: '1');
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0F294A),
+          foregroundColor: Colors.white,
+          title: const Text('فاتورة مشتريات'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.qr_code_scanner_rounded),
+              onPressed: () async {
+                final code = await showAaishaBarcodeScanner();
+                if (code != null) {
+                  final p = _sys.findProductByCodeOrName(code);
+                  if (p != null) {
+                    _nameCtrl.text = p.name;
+                    _costCtrl.text = p.costPrice.toString();
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+        body: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            children: [
+              TextField(
+                  controller: _nameCtrl,
+                  decoration: const InputDecoration(labelText: 'اسم الصنف')),
+              TextField(
+                  controller: _costCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'سعر الشراء')),
+              TextField(
+                  controller: _qtyCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'الكمية')),
+              const SizedBox(height: 14),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFC8962E),
+                    foregroundColor: Colors.white),
+                onPressed: () async {
+                  final name = _nameCtrl.text.trim();
+                  final cost = double.tryParse(_costCtrl.text.trim()) ?? 0;
+                  final qty = double.tryParse(_qtyCtrl.text.trim()) ?? 1;
+                  if (name.isEmpty || cost <= 0) return;
+                  await _sys.recordFinanceOperation(
+                    kind: 'purchase',
+                    title: 'فاتورة مشتريات - $name',
+                    amount: cost * qty,
+                    partyName: 'مورد نقدي',
+                  );
+                  _nameCtrl.clear();
+                  _costCtrl.clear();
+                  Get.snackbar('تم الحفظ', 'تم حفظ فاتورة المشتريات');
+                },
+                child: const Text('حفظ فاتورة المشتريات'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AaishaSuppliersScreen extends StatelessWidget {
+  const AaishaSuppliersScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sys = Get.find<AaishaSystemController>();
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFFDF7F2),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFFE66B19),
+          foregroundColor: Colors.white,
+          title: const Text('بيانات الموردين'),
+        ),
+        body: Obx(() => ListView.builder(
+              padding: const EdgeInsets.all(12),
+              itemCount: sys.suppliers.length,
+              itemBuilder: (_, i) {
+                final s = sys.suppliers[i];
+                return Card(
+                  child: ListTile(
+                    title: Text('${s.name}  #${s.code}'),
+                    subtitle: Text(
+                        'تليفون: ${s.phone.isEmpty ? 'غير معروف' : s.phone} • العنوان: ${s.address.isEmpty ? 'غير معروف' : s.address}'),
+                    trailing: Text('الرصيد: ${s.balance.toStringAsFixed(2)}'),
+                  ),
+                );
+              },
+            )),
+      ),
+    );
+  }
+}
+
+class AaishaFinalBalancesScreen extends StatefulWidget {
+  const AaishaFinalBalancesScreen({super.key});
+
+  @override
+  State<AaishaFinalBalancesScreen> createState() =>
+      _AaishaFinalBalancesScreenState();
+}
+
+class _AaishaFinalBalancesScreenState extends State<AaishaFinalBalancesScreen> {
+  final AaishaSystemController _sys = Get.find<AaishaSystemController>();
+  double _capital = 10000.0;
+
+  void _openInvestmentEquation(double stockValue, double netProfit) {
+    final capCtrl = TextEditingController(text: _capital.toStringAsFixed(2));
+    Get.dialog(
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: StatefulBuilder(
+          builder: (ctx, setD) {
+            final cap = double.tryParse(capCtrl.text.trim()) ?? _capital;
+            final totalInv = cap + stockValue;
+            final roi = totalInv <= 0 ? 0.0 : (netProfit / totalInv) * 100.0;
+            return AlertDialog(
+              backgroundColor: const Color(0xFF131A22),
+              title: const Text('معادلة الاستثمار',
+                  style: TextStyle(color: Colors.white)),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: capCtrl,
+                    keyboardType: TextInputType.number,
+                    style: const TextStyle(color: Colors.white),
+                    onChanged: (_) => setD(() {}),
+                    decoration: const InputDecoration(
+                        labelText: 'رأس المال المستثمر',
+                        labelStyle: TextStyle(color: Colors.white70)),
+                  ),
+                  const SizedBox(height: 12),
+                  Text('إجمالي الاستثمار: ${totalInv.toStringAsFixed(2)}',
+                      style: const TextStyle(color: Colors.amber)),
+                  Text('نسبة العائد (ROI): ${roi.toStringAsFixed(2)}%',
+                      style: const TextStyle(color: Colors.greenAccent)),
+                ],
+              ),
+              actions: [
+                ElevatedButton(
+                  onPressed: () {
+                    setState(() => _capital = cap);
+                    Get.back();
+                  },
+                  child: const Text('حفظ'),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final stockValue = _sys.products.fold(0.0, (s, p) => s + p.totalSell);
+    final salesTotal = _sys.salesInvoices.fold(0.0, (s, x) => s + x.total);
+    final expenses = _sys.financeEntries
+        .where((e) => e.kind == 'expense' || e.kind == 'return')
+        .fold(0.0, (s, e) => s + e.amount);
+    final netProfit = salesTotal - (salesTotal * 0.75) - expenses;
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0A0F14),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0A0F14),
+          foregroundColor: Colors.white,
+          leadingWidth: 105,
+          leading: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: TextButton.icon(
+              onPressed: () => _openInvestmentEquation(stockValue, netProfit),
+              icon: const Icon(Icons.functions, color: Colors.amber, size: 18),
+              label: const Text('استثمار',
+                  style: TextStyle(
+                      color: Colors.amber, fontWeight: FontWeight.bold)),
+            ),
+          ),
+          title: const Text('الأرصدة النهائية'),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            ListTile(
+              tileColor: const Color(0xFF131A22),
+              title: const Text('صافي الربح التقديري',
+                  style: TextStyle(color: Colors.white)),
+              trailing: Text(netProfit.toStringAsFixed(2),
+                  style: const TextStyle(color: Colors.greenAccent, fontSize: 18)),
+            ),
+            const SizedBox(height: 10),
+            ListTile(
+              tileColor: const Color(0xFF131A22),
+              title: const Text('قيمة المخزون بسعر البيع',
+                  style: TextStyle(color: Colors.white)),
+              trailing: Text(stockValue.toStringAsFixed(2),
+                  style: const TextStyle(color: Colors.amber, fontSize: 18)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 10. نقطة الانطلاق الرئيسية (main)
+// ============================================================================
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('ar_AE', null);
+  await Hive.initFlutter();
+  await Hive.openBox('prefs_box');
+
+  Get.put(AaishaSystemController(), permanent: true);
+
+  runApp(const AaishaSoftMasterApp());
+}
+
+class AaishaSoftMasterApp extends StatelessWidget {
+  const AaishaSoftMasterApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sys = Get.find<AaishaSystemController>();
+    return GetMaterialApp(
+      title: 'aaisha-soft',
+      debugShowCheckedModeBanner: false,
+      textDirection: TextDirection.rtl,
+      theme: ThemeData(useMaterial3: true),
+      initialRoute: sys.isActivated.value ? '/pos' : '/lock',
+      getPages: [
+        GetPage(name: '/lock', page: () => const AaishaActivationLockScreen()),
+        GetPage(name: '/pos', page: () => const AaishaPosScreen()),
+        GetPage(
+            name: '/products', page: () => const AaishaProductsBarcodeScreen()),
+        GetPage(name: '/inventory', page: () => const AaishaWarehousesScreen()),
+        GetPage(name: '/settings', page: () => const AaishaSettingsScreen()),
+        GetPage(name: '/developer', page: () => const AaishaDeveloperScreen()),
+        GetPage(
+            name: '/customer_payment',
+            page: () => const AaishaCustomerPaymentScreen()),
+        GetPage(name: '/returns', page: () => const AaishaReturnsScreen()),
+        GetPage(name: '/purchases', page: () => const AaishaPurchasesScreen()),
+        GetPage(name: '/suppliers', page: () => const AaishaSuppliersScreen()),
+        GetPage(
+            name: '/final_balances',
+            page: () => const AaishaFinalBalancesScreen()),
+      ],
+    );
+  }
+}

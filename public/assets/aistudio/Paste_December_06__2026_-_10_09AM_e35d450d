@@ -1,0 +1,1002 @@
+package com.aishastore.pos.v126
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class CardPaletteStyle(val code: String, val labelAr: String, val colorsHex: List<String>) {
+    VIBRANT_JEWEL("VIBRANT_JEWEL", "ألوان زاهية ملكية", listOf("#0EA5E9", "#10B981", "#F59E0B", "#EC4899", "#8B5CF6", "#14B8A6")),
+    SUNSET_CORAL("SUNSET_CORAL", "ألوان الغروب والمرجان", listOf("#F97316", "#EF4444", "#EAB308", "#06B6D4", "#6366F1", "#22C55E")),
+    EMERALD_CYAN("EMERALD_CYAN", "زمردي وسماوي واضح", listOf("#059669", "#0284C7", "#D97706", "#7C3AED", "#DB2777", "#0D9488"))
+}
+
+enum class PaperBarcodeShape(val code: String, val labelAr: String) {
+    MODERN_WITH_PRICE("MODERN_PRICE", "نموذج حديث بالسعر"),
+    STAND_STICKER("STAND_STICKER", "ملصق استاند"),
+    SPLIT_STICKER("SPLIT_STICKER", "ملصق مقسوم"),
+    MINI_MODERN("MINI_MODERN", "نموذج حديث مصغر")
+}
+
+enum class InventoryScopeOption(val code: String, val labelAr: String) {
+    BY_CODE("BY_CODE", "حسب الكود"),
+    ALL_WAREHOUSES("ALL_WH", "جرد كافة المخازن"),
+    MAIN_WAREHOUSE("MAIN_WH", "جرد المخزن الرئيسي"),
+    SUB_STORE_WAREHOUSE("SUB_WH", "جرد الفرعي محل"),
+    BY_CUSTOMER("BY_CUST", "جرد حسب العميل"),
+    BY_SUB_GROUP("BY_SUB_GRP", "جرد حسب المجموعة الفرعية"),
+    BY_MAIN_GROUP("BY_MAIN_GRP", "جرد المجموعة الرئيسية")
+}
+
+enum class StockValuationMethod(val code: String, val labelAr: String) {
+    LAST_PRICE("LAST_PRICE", "تقييم المخزون بآخر سعر"),
+    AVERAGE_PRICE("AVG_PRICE", "تقييم المخزون بالمتوسط")
+}
+
+class AishaFullDigitalUiSalesInventoryReportsAndVoiceEngine(private val context: Context) {
+
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("aisha_soft_v12_6_full_digital_ui_suite", Context.MODE_PRIVATE)
+    private val defaultsEngine = AishaConfigurableSystemDefaultsEngine(appCtx)
+    private val catalogEngine = AishaSmartCatalogAndReportingEngine(appCtx)
+
+    private companion object {
+        const val KEY_FIRST_USE_SYNC_DONE = "first_use_sync_completed_flag"
+        const val KEY_CARD_PALETTE = "card_vibrant_palette_code"
+        const val KEY_RETURN_REASONS_JSON = "return_reasons_dropdown_list_json"
+        const val KEY_ORIGIN_COUNTRIES_JSON = "saved_origin_countries_dropdown_json"
+        const val KEY_GROUPS_JSON = "groups_main_sub_json"
+        const val KEY_COMPANY_CARD_JSON = "company_barcode_contact_card_json"
+        const val KEY_VOICE_SPOKEN_MSG = "voice_periodic_spoken_message"
+        const val KEY_VOICE_INTERVAL_MIN = "voice_periodic_interval_minutes"
+        const val KEY_VOICE_AUDIO_FILE = "voice_periodic_audio_file_path"
+        const val KEY_INVESTMENT_CAPITAL = "unified_investment_capital_amount"
+        const val KEY_SECURITY_SHIELD_STRICT = "strict_anti_exploit_dev_shield"
+    }
+
+    init {
+        if (prefs.getString(KEY_CARD_PALETTE, null).isNullOrBlank()) {
+            prefs.edit().putString(KEY_CARD_PALETTE, CardPaletteStyle.VIBRANT_JEWEL.code).apply()
+        }
+        if (prefs.getString(KEY_RETURN_REASONS_JSON, null).isNullOrBlank()) {
+            val defaultReasons = JSONArray(
+                listOf("تلف أو كسر في الصنف", "انتهاء الصلاحية أو قربها", "عدم مطابقة المواصفات", "مرتجع بناءً على طلب العميل", "خطأ في التسعير أو الكمية")
+            )
+            prefs.edit().putString(KEY_RETURN_REASONS_JSON, defaultReasons.toString()).apply()
+        }
+        if (prefs.getString(KEY_ORIGIN_COUNTRIES_JSON, null).isNullOrBlank()) {
+            val defaultCountries = JSONArray(listOf("مصر", "ألمانيا", "إيطاليا", "فرنسا", "تركيا", "الصين", "الإمارات", "السعودية"))
+            prefs.edit().putString(KEY_ORIGIN_COUNTRIES_JSON, defaultCountries.toString()).apply()
+        }
+        if (prefs.getString(KEY_GROUPS_JSON, null).isNullOrBlank()) {
+            val initGroups = JSONArray().apply {
+                put(JSONObject().put("id", "GRP_1").put("name", "المستلزمات الطبية").put("kind", "رئيسي").put("itemsCount", 2))
+                put(JSONObject().put("id", "GRP_2").put("name", "العناية بالبشرة").put("kind", "فرعي").put("itemsCount", 0))
+            }
+            prefs.edit().putString(KEY_GROUPS_JSON, initGroups.toString()).apply()
+        }
+        if (prefs.getString(KEY_COMPANY_CARD_JSON, null).isNullOrBlank()) {
+            val profile = defaultsEngine.getCurrentProfile()
+            val companyCard = JSONObject().apply {
+                put("companyName", profile.storeTitle)
+                put("address", "شربين - خلف المستشفى العام")
+                put("phone1", profile.primaryPhone)
+                put("phone2", profile.secondaryPhone)
+                put("facebook", "facebook.com/aishastore.pos")
+                put("telegramChannel", "t.me/aishastore_channel")
+            }
+            prefs.edit().putString(KEY_COMPANY_CARD_JSON, companyCard.toString()).apply()
+        }
+        if (!prefs.contains(KEY_VOICE_INTERVAL_MIN)) {
+            prefs.edit().putInt(KEY_VOICE_INTERVAL_MIN, 10).apply()
+        }
+        if (!prefs.contains(KEY_SECURITY_SHIELD_STRICT)) {
+            prefs.edit().putBoolean(KEY_SECURITY_SHIELD_STRICT, true).apply()
+        }
+    }
+
+    // ---------------------------------------------------------
+    // 1. تقليل زر إرسال ملفات الفرعي + تصغير وتلوين البطاقات بألوان زاهية + ثيم البطاقات في قوائم منسدلة
+    //    + إخفاء زر دليل وشرح مع مزامنة العمل في أول استخدام فقط
+    // ---------------------------------------------------------
+    fun shrinkSubFilesSendButtonAndHideGuideSyncFirstUse(
+        sendSubFilesButton: Button?,
+        guideAndExplainButton: View?,
+        activity: Activity? = null
+    ) {
+        val dp = activity?.resources?.displayMetrics?.density ?: 2f
+        sendSubFilesButton?.apply {
+            visibility = View.VISIBLE
+            textSize = 11.5f
+            minHeight = (38 * dp).toInt()
+            minimumHeight = minHeight
+            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+            layoutParams = layoutParams?.apply {
+                width = ViewGroup.LayoutParams.WRAP_CONTENT
+                height = (38 * dp).toInt()
+            }
+        }
+        guideAndExplainButton?.visibility = View.GONE
+
+        if (!prefs.getBoolean(KEY_FIRST_USE_SYNC_DONE, false)) {
+            prefs.edit().putBoolean(KEY_FIRST_USE_SYNC_DONE, true).apply()
+            AishaSmartCatalogBackgroundAndPeriodCloseEngine(appCtx).runBackgroundCatalogSyncWithItems()
+            if (activity != null) {
+                Toast.makeText(activity, "تمت مزامنة العمل لأول استخدام تلقائياً", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun styleCompactVibrantCardsAndEraseTopBarcodeIcon(
+        cards: List<Button?>,
+        topBarBarcodeIcons: List<View?>,
+        activity: Activity
+    ) {
+        val dp = activity.resources.displayMetrics.density
+        topBarBarcodeIcons.forEach { it?.visibility = View.GONE }
+
+        val paletteCode = prefs.getString(KEY_CARD_PALETTE, CardPaletteStyle.VIBRANT_JEWEL.code)
+        val palette = CardPaletteStyle.entries.firstOrNull { it.code == paletteCode } ?: CardPaletteStyle.VIBRANT_JEWEL
+
+        cards.forEachIndexed { idx, btn ->
+            btn?.apply {
+                visibility = View.VISIBLE
+                minHeight = (54 * dp).toInt()
+                minimumHeight = minHeight
+                textSize = 13f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                maxLines = 2
+                ellipsize = null
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                val colorHex = palette.colorsHex[idx % palette.colorsHex.size]
+                background = GradientDrawable().apply {
+                    cornerRadius = 11f * dp
+                    setColor(Color.parseColor(colorHex))
+                }
+            }
+        }
+    }
+
+    fun openCardThemeDropdownDialog(activity: Activity) {
+        val labels = CardPaletteStyle.entries.map { "${it.labelAr} (${it.code})" }.toTypedArray()
+        AlertDialog.Builder(activity)
+            .setTitle("إعداد ثيم البطاقات — العرض والاستايل والألوان")
+            .setItems(labels) { _, which ->
+                val chosen = CardPaletteStyle.entries[which]
+                prefs.edit().putString(KEY_CARD_PALETTE, chosen.code).apply()
+                Toast.makeText(activity, "تم اختيار ثيم البطاقات: ${chosen.labelAr}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun openPhoneDropdownChoicesDialog(activity: Activity, phoneNumbers: List<String>, onSelected: (String) -> Unit) {
+        val list = if (phoneNumbers.isEmpty()) listOf("01044335944", "01030550754", "01066459662") else phoneNumbers
+        AlertDialog.Builder(activity)
+            .setTitle("اختيارات الهاتف")
+            .setItems(list.toTypedArray()) { _, idx ->
+                val chosen = list[idx]
+                onSelected(chosen)
+                Toast.makeText(activity, "تم اختيار الرقم: $chosen", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun moveSubAppSettingsToSettingsAsButtonOnly(
+        activity: Activity,
+        settingsContainer: ViewGroup?
+    ): Button? {
+        if (settingsContainer == null) return null
+        settingsContainer.findViewWithTag<View>("AISHA_SUB_APP_SETTINGS_ONLY_BTN")?.let {
+            settingsContainer.removeView(it)
+        }
+        val dp = settingsContainer.resources.displayMetrics.density
+        val btn = Button(activity).apply {
+            tag = "AISHA_SUB_APP_SETTINGS_ONLY_BTN"
+            text = "إعدادات التطبيق الفرعي"
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (54 * dp).toInt()
+            minimumHeight = minHeight
+            maxLines = 2
+            ellipsize = null
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 11f * dp
+                setColor(Color.parseColor("#2563EB"))
+            }
+            setOnClickListener {
+                openSubAppDropdownOptionsDialog(activity)
+            }
+        }
+        settingsContainer.addView(btn)
+        return btn
+    }
+
+    fun openSubAppDropdownOptionsDialog(activity: Activity) {
+        val items = arrayOf(
+            "مسار ملف الفرعي (.apk) وتحرير الملفات",
+            "ربط الفرعي بالرئيسي والإشعارات الفورية",
+            "مزامنة البيانات بين التطبيقين"
+        )
+        AlertDialog.Builder(activity)
+            .setTitle("خيارات التطبيق الفرعي")
+            .setItems(items) { _, idx ->
+                when (idx) {
+                    0 -> AishaSubAppApkTargetAndErrorFreeSanitizerEngine(activity).openSubAppApkManagerDialog(activity)
+                    1 -> AishaInstantSubMainLinkAndAckNotificationsEngine(activity).openInstantBridgeNotificationsHubDialog(activity)
+                    2 -> AishaBarcodePrinterSyncHubsAndTreeEngine(activity).openSendReceiveBridgeSettingsDialog(activity, isMainAppScreen = false)
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------
+    // 2. شاشة البيع والشراء والمرتجع والتقسيط والسلال والفواتير
+    // ---------------------------------------------------------
+    fun formatSalesTopBarNumericInvoiceAndTapDate(
+        activity: Activity,
+        topBarContainer: ViewGroup?,
+        dateView: TextView?,
+        invoiceNumberView: TextView?,
+        partySelectorButton: Button?,
+        buyerDataButton: Button?,
+        guarantorDataButton: Button?,
+        salesBasketTopContainer: ViewGroup?,
+        quickBasketContainer: ViewGroup?,
+        returnsBasketContainer: ViewGroup?,
+        numericInvoiceOnly: Long = 1024L
+    ) {
+        val dp = activity.resources.displayMetrics.density
+        val pureDigits = numericInvoiceOnly.toString().filter { it.isDigit() }.ifBlank { "1001" }
+
+        invoiceNumberView?.apply {
+            text = pureDigits
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (36 * dp).toInt()
+            minimumHeight = minHeight
+            setPadding((8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt())
+        }
+
+        dateView?.apply {
+            if (text.isNullOrBlank()) text = "2026-12-06"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (36 * dp).toInt()
+            minimumHeight = minHeight
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                openDirectDateEditDialog(activity, this)
+            }
+        }
+
+        if (topBarContainer != null) {
+            if (dateView != null && dateView.parent != topBarContainer) {
+                (dateView.parent as? ViewGroup)?.removeView(dateView)
+                topBarContainer.addView(dateView, 0)
+            }
+            if (invoiceNumberView != null && invoiceNumberView.parent != topBarContainer) {
+                (invoiceNumberView.parent as? ViewGroup)?.removeView(invoiceNumberView)
+                topBarContainer.addView(invoiceNumberView, 0)
+            }
+            partySelectorButton?.apply {
+                text = "عميل/مورد"
+                textSize = 12f
+                minHeight = (38 * dp).toInt()
+                minimumHeight = minHeight
+                setOnClickListener { openCustomerOrSupplierDropdownDialog(activity, this) }
+            }
+            buyerDataButton?.apply {
+                text = "بيانات المشتري"
+                textSize = 12f
+                minHeight = (38 * dp).toInt()
+                minimumHeight = minHeight
+                setOnClickListener { openPartyQuickFormDialog(activity, "بيانات المشتري", this) }
+            }
+            guarantorDataButton?.apply {
+                text = "بيانات الضامن"
+                textSize = 12f
+                minHeight = (38 * dp).toInt()
+                minimumHeight = minHeight
+                setOnClickListener { openPartyQuickFormDialog(activity, "بيانات الضامن", this) }
+            }
+        }
+
+        attachFixedBasketBanner(activity, salesBasketTopContainer, "سلة ثابتة (شراء / بيع)", "#0F766E", atTop = true)
+        attachFixedBasketBanner(activity, quickBasketContainer, "سلة سريعة ثابتة", "#1D4ED8", atTop = false)
+        attachReturnsFixedBasketWithReasons(activity, returnsBasketContainer)
+    }
+
+    private fun openDirectDateEditDialog(activity: Activity, targetDateView: TextView) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val etDate = EditText(activity).apply {
+            hint = "أدخل التاريخ (مثال: 2026-12-06)"
+            setText(targetDateView.text.toString())
+            minHeight = (54 * dp).toInt()
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etDate)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("تعديل التاريخ")
+            .setView(box)
+            .setPositiveButton("حفظ التاريخ") { _, _ ->
+                val updated = etDate.text.toString().trim()
+                if (updated.isNotEmpty()) {
+                    targetDateView.text = updated
+                    Toast.makeText(activity, "تم تحديث التاريخ إلى: $updated", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun openCustomerOrSupplierDropdownDialog(activity: Activity, triggerBtn: Button) {
+        val names = AishaContactsDirectoryAndMessagingEngine(appCtx).getAllContacts()
+            .map { "${it.name} [${it.category.singularAr}]" }
+            .ifEmpty { listOf("عميل نقدي [عميل]", "مورد عام [مورد]") }
+
+        AlertDialog.Builder(activity)
+            .setTitle("اختر العميل أو المورد")
+            .setItems(names.toTypedArray()) { _, idx ->
+                triggerBtn.text = names[idx].substringBefore(" [")
+                Toast.makeText(activity, "تم اختيار: ${names[idx]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun openPartyQuickFormDialog(activity: Activity, titleAr: String, btn: Button) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val etInfo = EditText(activity).apply {
+            hint = "الاسم والهاتف وبيانات $titleAr"
+            minHeight = (54 * dp).toInt()
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etInfo)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle(titleAr)
+            .setView(box)
+            .setPositiveButton("حفظ") { _, _ ->
+                val txt = etInfo.text.toString().trim()
+                if (txt.isNotEmpty()) {
+                    btn.text = "$titleAr: ${txt.take(14)}"
+                    Toast.makeText(activity, "تم حفظ $titleAr", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun attachFixedBasketBanner(
+        activity: Activity,
+        container: ViewGroup?,
+        label: String,
+        colorHex: String,
+        atTop: Boolean
+    ) {
+        if (container == null) return
+        val tag = "AISHA_FIXED_BASKET_${label.hashCode()}"
+        container.findViewWithTag<View>(tag)?.let { container.removeView(it) }
+        val dp = container.resources.displayMetrics.density
+        val tv = TextView(activity).apply {
+            this.tag = tag
+            text = label
+            textSize = 13.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * dp
+                setColor(Color.parseColor(colorHex))
+            }
+        }
+        if (atTop) container.addView(tv, 0) else container.addView(tv)
+    }
+
+    private fun attachReturnsFixedBasketWithReasons(activity: Activity, container: ViewGroup?) {
+        if (container == null) return
+        container.findViewWithTag<View>("AISHA_RETURNS_FIXED_BASKET_BOX")?.let { container.removeView(it) }
+        val dp = container.resources.displayMetrics.density
+
+        val box = LinearLayout(activity).apply {
+            tag = "AISHA_RETURNS_FIXED_BASKET_BOX"
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 11f * dp
+                setColor(Color.parseColor("#31102F"))
+                setStroke((1.5f * dp).toInt(), Color.parseColor("#F472B6"))
+            }
+        }
+
+        val tvBasket = TextView(activity).apply {
+            text = "سلة المرتجعات الثابتة"
+            textSize = 13.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+
+        val btnReason = Button(activity).apply {
+            text = "سبب الارتجاع"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (44 * dp).toInt()
+            minimumHeight = minHeight
+            setTextColor(Color.parseColor("#31102F"))
+            background = GradientDrawable().apply {
+                cornerRadius = 8f * dp
+                setColor(Color.parseColor("#FBCFE8"))
+            }
+            setOnClickListener { openReturnReasonsDropdownDialog(activity, this) }
+        }
+
+        box.addView(tvBasket, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        box.addView(btnReason, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        container.addView(box, 0)
+    }
+
+    fun openReturnReasonsDropdownDialog(activity: Activity, targetBtn: Button? = null) {
+        val raw = prefs.getString(KEY_RETURN_REASONS_JSON, "[]") ?: "[]"
+        val reasons = runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { arr.optString(it) }
+        }.getOrElse { listOf("تلف أو كسر", "مرتجع عميل") }
+
+        AlertDialog.Builder(activity)
+            .setTitle("أسباب الارتجاع")
+            .setItems(reasons.toTypedArray()) { _, idx ->
+                val chosen = reasons[idx]
+                targetBtn?.text = chosen.take(18)
+                Toast.makeText(activity, "تم تحديد سبب الارتجاع: $chosen", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun openSavedSalesInvoiceScreenDialog(
+        activity: Activity,
+        invoiceNumberDigitsOnly: Long,
+        totalAmount: Double
+    ) {
+        val digits = invoiceNumberDigitsOnly.toString().filter { it.isDigit() }.ifBlank { "1001" }
+        val options = listOf(
+            "طباعة الفاتورة" to { Toast.makeText(activity, "جاري طباعة الفاتورة رقم $digits", Toast.LENGTH_SHORT).show() },
+            "إرسال عبر بلوتوث" to { Toast.makeText(activity, "جاري إرسال الفاتورة رقم $digits عبر بلوتوث", Toast.LENGTH_SHORT).show() },
+            "إرسال عبر واتس" to { Toast.makeText(activity, "جاري مشاركة الفاتورة رقم $digits عبر واتس", Toast.LENGTH_SHORT).show() },
+            "خروج" to { Toast.makeText(activity, "تم إغلاق عرض الفاتورة", Toast.LENGTH_SHORT).show() }
+        )
+        AishaDeveloperTotalTabsMenusAnd100PatternsEngine(activity).showClosableTabDialog(
+            activity = activity,
+            tabTitle = "فاتورة البيع رقم $digits",
+            subtitle = "الإجمالي: $totalAmount",
+            options = options
+        )
+    }
+
+    // ---------------------------------------------------------
+    // 3. رأس المال ومعادلة الاستثمار الموحدة + حماية حذف الأصناف/العملاء/الموردين المرتبطين بعمليات حسابية
+    // ---------------------------------------------------------
+    fun formatCapitalButtonAndRunSingleInvestmentEquation(
+        activity: Activity,
+        capitalButton: Button?,
+        cashAmount: Double,
+        stockValue: Double,
+        receivablesAmount: Double,
+        payablesAmount: Double
+    ): Double {
+        val dp = activity.resources.displayMetrics.density
+        val unifiedCapital = (cashAmount + stockValue + receivablesAmount) - payablesAmount
+        prefs.edit().putFloat(KEY_INVESTMENT_CAPITAL, unifiedCapital.toFloat()).apply()
+
+        capitalButton?.apply {
+            visibility = View.VISIBLE
+            text = "تعديل رأس المال"
+            textSize = 13.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (50 * dp).toInt()
+            minimumHeight = minHeight
+            maxLines = 2
+            ellipsize = null
+            setPadding((14 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+        }
+
+        AishaElite10GlobalTricks.logToBlackBox(
+            actorUsername = defaultsEngine.getCurrentProfile().defaultSenderName,
+            eventCode = "UNIFIED_INVESTMENT_EQUATION_AUTO",
+            targetId = "CAP_SINGLE",
+            amount = unifiedCapital,
+            description = "معادلة الاستثمار الموحدة التلقائية: ($cashAmount + $stockValue + $receivablesAmount) - $payablesAmount = $unifiedCapital"
+        )
+        return unifiedCapital
+    }
+
+    fun deleteEntityWithAccountingGuard(
+        activity: Activity,
+        entityTypeAr: String, // "صنف" | "عميل" | "مورد"
+        entityName: String,
+        hasAccountingOperations: Boolean,
+        onAllowedDelete: () -> Unit
+    ) {
+        if (hasAccountingOperations) {
+            AlertDialog.Builder(activity)
+                .setTitle("تعذر الحذف")
+                .setMessage("لا يمكن حذف ($entityTypeAr: $entityName) لارتباطه بعمليات حسابية مسجلة.")
+                .setPositiveButton("حسناً", null)
+                .show()
+            return
+        }
+        onAllowedDelete()
+        Toast.makeText(activity, "تم حذف ($entityTypeAr: $entityName)", Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------------------------------------------------
+    // 4. المجموعات (رئيسي / فرعي) مع حماية الحذف إذا بها أصناف + تسجيل الصنف (المورد، بلد المنشأ، مكان الصنف)
+    // ---------------------------------------------------------
+    fun attachGroupScreenButtonBesideGroupField(
+        activity: Activity,
+        containerBesideGroup: ViewGroup?,
+        targetGroupField: EditText? = null
+    ): Button? {
+        if (containerBesideGroup == null) return null
+        containerBesideGroup.findViewWithTag<View>("AISHA_OPEN_GROUPS_SCREEN_BTN")?.let {
+            containerBesideGroup.removeView(it)
+        }
+        val dp = containerBesideGroup.resources.displayMetrics.density
+        val btn = Button(activity).apply {
+            tag = "AISHA_OPEN_GROUPS_SCREEN_BTN"
+            text = "المجموعات"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (48 * dp).toInt()
+            minimumHeight = minHeight
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 10f * dp
+                setColor(Color.parseColor("#0284C7"))
+            }
+            setOnClickListener { openGroupsManagementScreenDialog(activity, targetGroupField) }
+        }
+        containerBesideGroup.addView(btn)
+        return btn
+    }
+
+    fun openGroupsManagementScreenDialog(activity: Activity, targetGroupField: EditText? = null) {
+        val raw = prefs.getString(KEY_GROUPS_JSON, "[]") ?: "[]"
+        val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+        val groupLabels = (0 until arr.length()).map { i ->
+            val o = arr.optJSONObject(i)
+            val name = o?.optString("name", "") ?: ""
+            val kind = o?.optString("kind", "رئيسي") ?: "رئيسي"
+            val cnt = o?.optInt("itemsCount", 0) ?: 0
+            "$name [$kind] — أصناف: $cnt"
+        }.toTypedArray()
+
+        AlertDialog.Builder(activity)
+            .setTitle("شاشة المجموعات (رئيسي / فرعي)")
+            .setItems(groupLabels) { _, idx ->
+                val obj = arr.optJSONObject(idx) ?: return@setItems
+                val gName = obj.optString("name", "")
+                val gItemsCount = obj.optInt("itemsCount", 0)
+                targetGroupField?.setText(gName)
+
+                AlertDialog.Builder(activity)
+                    .setTitle("إدارة المجموعة: $gName")
+                    .setItems(arrayOf("اختيار المجموعة", "تعديل المجموعة", "حذف المجموعة")) { _, actionIdx ->
+                        when (actionIdx) {
+                            0 -> Toast.makeText(activity, "تم اختيار المجموعة: $gName", Toast.LENGTH_SHORT).show()
+                            1 -> openAddOrEditGroupDialog(activity, arr, editIndex = idx)
+                            2 -> {
+                                if (gItemsCount > 0) {
+                                    AlertDialog.Builder(activity)
+                                        .setTitle("تنبيه — حماية المجموعة")
+                                        .setMessage("لا يمكن حذف المجموعة ($gName) لأنها تحتوي على ($gItemsCount) صنف.")
+                                        .setPositiveButton("حسناً", null)
+                                        .show()
+                                } else {
+                                    val newArr = JSONArray()
+                                    for (k in 0 until arr.length()) if (k != idx) newArr.put(arr.optJSONObject(k))
+                                    prefs.edit().putString(KEY_GROUPS_JSON, newArr.toString()).apply()
+                                    Toast.makeText(activity, "تم حذف المجموعة: $gName", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                    .show()
+            }
+            .setPositiveButton("إضافة مجموعة جديدة") { _, _ ->
+                openAddOrEditGroupDialog(activity, arr, editIndex = null)
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    private fun openAddOrEditGroupDialog(activity: Activity, arr: JSONArray, editIndex: Int?) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val existing = if (editIndex != null) arr.optJSONObject(editIndex) else null
+
+        val etName = EditText(activity).apply {
+            hint = "اسم المجموعة"
+            setText(existing?.optString("name", "") ?: "")
+            minHeight = (52 * dp).toInt()
+        }
+        val etKind = EditText(activity).apply {
+            hint = "النوع (رئيسي أو فرعي)"
+            setText(existing?.optString("kind", "رئيسي") ?: "رئيسي")
+            minHeight = (52 * dp).toInt()
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etName)
+            addView(etKind)
+        }
+
+        AlertDialog.Builder(activity)
+            .setTitle(if (editIndex == null) "إضافة مجموعة" else "تعديل مجموعة")
+            .setView(box)
+            .setPositiveButton("حفظ") { _, _ ->
+                val name = etName.text.toString().trim()
+                val kind = etKind.text.toString().trim().ifBlank { "رئيسي" }
+                if (name.isNotEmpty()) {
+                    val obj = JSONObject().apply {
+                        put("id", existing?.optString("id") ?: "GRP_${System.currentTimeMillis() % 100000}")
+                        put("name", name)
+                        put("kind", kind)
+                        put("itemsCount", existing?.optInt("itemsCount", 0) ?: 0)
+                    }
+                    if (editIndex != null) arr.put(editIndex, obj) else arr.put(obj)
+                    prefs.edit().putString(KEY_GROUPS_JSON, arr.toString()).apply()
+                    Toast.makeText(activity, "تم حفظ المجموعة: $name", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    fun openItemRegistrationEnhancedDialog(activity: Activity) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (14 * dp).toInt()
+
+        val etItemName = EditText(activity).apply { hint = "اسم الصنف الجديد"; minHeight = (50 * dp).toInt() }
+        val etSupplier = EditText(activity).apply { hint = "اختيار / اسم المورد"; minHeight = (50 * dp).toInt() }
+        val etOriginCountry = EditText(activity).apply { hint = "بلد المنشأ (يدوي أو من القائمة)"; minHeight = (50 * dp).toInt() }
+        val etItemLocation = EditText(activity).apply { hint = "مكان الصنف (الرف / المخزن)"; minHeight = (50 * dp).toInt() }
+
+        val btnOriginList = Button(activity).apply {
+            text = "قائمة بلد المنشأ المحفوظة"
+            minHeight = (46 * dp).toInt()
+            setOnClickListener {
+                val raw = prefs.getString(KEY_ORIGIN_COUNTRIES_JSON, "[]") ?: "[]"
+                val list = runCatching {
+                    val a = JSONArray(raw)
+                    (0 until a.length()).map { a.optString(it) }
+                }.getOrElse { listOf("مصر") }
+                AlertDialog.Builder(activity)
+                    .setTitle("اختر بلد المنشأ")
+                    .setItems(list.toTypedArray()) { _, idx ->
+                        etOriginCountry.setText(list[idx])
+                    }
+                    .show()
+            }
+        }
+
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etItemName)
+            addView(etSupplier)
+            addView(etOriginCountry)
+            addView(btnOriginList)
+            addView(etItemLocation)
+        }
+
+        AlertDialog.Builder(activity)
+            .setTitle("تسجيل صنف جديد")
+            .setView(box)
+            .setPositiveButton("حفظ الصنف") { _, _ ->
+                val country = etOriginCountry.text.toString().trim()
+                if (country.isNotEmpty()) {
+                    val raw = prefs.getString(KEY_ORIGIN_COUNTRIES_JSON, "[]") ?: "[]"
+                    val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+                    val existing = (0 until arr.length()).map { arr.optString(it) }
+                    if (!existing.contains(country)) {
+                        arr.put(country)
+                        prefs.edit().putString(KEY_ORIGIN_COUNTRIES_JSON, arr.toString()).apply()
+                    }
+                }
+                Toast.makeText(
+                    activity,
+                    "تم تسجيل الصنف (${etItemName.text}) | المورد: ${etSupplier.text} | المنشأ: $country | المكان: ${etItemLocation.text}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------
+    // 5. طباعة الباركود الورقي الحديثة + الجرد + التقارير + جرد الخزينة + باركود الشركة + الصوت + الصيانة + الحماية + التحديث
+    // ---------------------------------------------------------
+    fun openPaperBarcodePrintStudioDialog(activity: Activity) {
+        val shapes = PaperBarcodeShape.entries.map { sh ->
+            "طباعة: ${sh.labelAr}" to {
+                Toast.makeText(activity, "جاري طباعة الباركود الورقي تلقائياً (${sh.labelAr})", Toast.LENGTH_SHORT).show()
+            }
+        }
+        AishaVerticalListsAndWideButtonsEngine(activity).showVerticalWideButtonsMenuDialog(
+            activity = activity,
+            title = "طباعة باركود ورقية حديثة وتلقائية",
+            options = shapes
+        )
+    }
+
+    fun openInventoryScreenDialog(activity: Activity) {
+        val options = listOf(
+            "اختيار نوع الجرد (قائمة منسدلة: كود • كافة المخازن • الرئيسي • الفرعي • عميل • مجموعة فرعية/رئيسية)" to {
+                val labels = InventoryScopeOption.entries.map { it.labelAr }.toTypedArray()
+                AlertDialog.Builder(activity)
+                    .setTitle("خيارات الجرد")
+                    .setItems(labels) { _, idx ->
+                        Toast.makeText(activity, "تم اختيار: ${labels[idx]}", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            },
+            "تقييم المخزون (بآخر سعر أو بالمتوسط)" to {
+                val vals = StockValuationMethod.entries.map { it.labelAr }.toTypedArray()
+                AlertDialog.Builder(activity)
+                    .setTitle("تقييم المخزون")
+                    .setItems(vals) { _, idx ->
+                        Toast.makeText(activity, "تم اعتماد: ${vals[idx]}", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            },
+            "تحديد أصناف من المخزن (فردي أو مجموعة + شريط علوي: تحديد الكل / إلغاء / تحديث / خروج + بحث كود/اسم)" to {
+                val allNames = catalogEngine.getAllCatalogItems().map { "${it.name} [${it.barcode}]" }.ifEmpty { listOf("صنف 1 [1001]", "صنف 2 [1002]") }
+                val checked = BooleanArray(allNames.size) { false }
+                AlertDialog.Builder(activity)
+                    .setTitle("تحديد أصناف المخزن (فردي / مجموعة)")
+                    .setMultiChoiceItems(allNames.toTypedArray(), checked) { _, i, isC -> checked[i] = isC }
+                    .setPositiveButton("تحديد الكل") { _, _ ->
+                        Toast.makeText(activity, "تم تحديد كافة الأصناف (${allNames.size})", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("تحديث بيانات الأصناف") { _, _ ->
+                        AishaSmartCatalogBackgroundAndPeriodCloseEngine(appCtx).runBackgroundCatalogSyncWithItems()
+                        Toast.makeText(activity, "تم تحديث بيانات الأصناف والتاريخ", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("خروج", null)
+                    .show()
+            },
+            "عرض تقرير الجرد" to {
+                Toast.makeText(activity, "تم توليد وعرض تقرير الجرد", Toast.LENGTH_SHORT).show()
+            }
+        )
+        AishaDeveloperTotalTabsMenusAnd100PatternsEngine(activity).showClosableTabDialog(
+            activity = activity,
+            tabTitle = "شاشة الجرد وتقييم المخزون",
+            subtitle = "بحث بالاسم أو الكود • اختيار المخزن • عرض التاريخ",
+            options = options
+        )
+    }
+
+    fun openComprehensiveReportsAndSafeAuditDialog(activity: Activity) {
+        val reportsList = listOf(
+            "المبيعات",
+            "الأقساط",
+            "تفصيلي مبيعات",
+            "تقارير الفروع باسم المستخدم",
+            "تقارير المشتريات (عادية)",
+            "تقارير المشتريات (متقدمة)",
+            "تقارير مرتجعات (عميل)",
+            "تقارير مرتجعات (مورد)",
+            "تقارير أرصدة العملاء",
+            "تقارير أرصدة الموردين",
+            "تقرير حركة الصنف",
+            "تقرير الموظفين كامل",
+            "جرد الخزينة بالتاريخ (من وإلى) وعرض البيانات"
+        )
+        val opts = reportsList.map { rep ->
+            rep to {
+                Toast.makeText(activity, "عرض التقرير: $rep", Toast.LENGTH_SHORT).show()
+            }
+        }
+        AishaVerticalListsAndWideButtonsEngine(activity).showVerticalWideButtonsMenuDialog(
+            activity = activity,
+            title = "التقارير الشاملة وجرد الخزينة",
+            options = opts
+        )
+    }
+
+    fun openCompanyContactBarcodeFullScreenDialog(activity: Activity) {
+        val raw = prefs.getString(KEY_COMPANY_CARD_JSON, "{}") ?: "{}"
+        val o = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+        val infoText =
+            "باركود بيانات الشركة والتواصل\n\n" +
+                "اسم الشركة: ${o.optString("companyName")}\n" +
+                "العنوان: ${o.optString("address")}\n" +
+                "هاتف 1: ${o.optString("phone1")}\n" +
+                "هاتف 2: ${o.optString("phone2")}\n" +
+                "فيس بوك: ${o.optString("facebook")}\n" +
+                "تليجرام قناة: ${o.optString("telegramChannel")}"
+
+        AlertDialog.Builder(activity)
+            .setTitle("بطاقة باركود الشركة")
+            .setMessage(infoText)
+            .setPositiveButton("إرسال واتس") { _, _ ->
+                Toast.makeText(activity, "تم إرسال بيانات الشركة عبر واتس", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("إرسال بلوتوث") { _, _ ->
+                Toast.makeText(activity, "تم إرسال بيانات الشركة عبر بلوتوث", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun editCompanyBarcodeDataFromAdsSettingsDialog(activity: Activity) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (14 * dp).toInt()
+        val raw = prefs.getString(KEY_COMPANY_CARD_JSON, "{}") ?: "{}"
+        val cur = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+
+        val etName = EditText(activity).apply { hint = "اسم الشركة"; setText(cur.optString("companyName", "")); minHeight = (48 * dp).toInt() }
+        val etAddr = EditText(activity).apply { hint = "العنوان"; setText(cur.optString("address", "")); minHeight = (48 * dp).toInt() }
+        val etPh1 = EditText(activity).apply { hint = "هاتف 1"; setText(cur.optString("phone1", "")); minHeight = (48 * dp).toInt() }
+        val etPh2 = EditText(activity).apply { hint = "هاتف 2"; setText(cur.optString("phone2", "")); minHeight = (48 * dp).toInt() }
+        val etFb = EditText(activity).apply { hint = "فيس بوك"; setText(cur.optString("facebook", "")); minHeight = (48 * dp).toInt() }
+        val etTg = EditText(activity).apply { hint = "تليجرام قناة"; setText(cur.optString("telegramChannel", "")); minHeight = (48 * dp).toInt() }
+
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etName); addView(etAddr); addView(etPh1); addView(etPh2); addView(etFb); addView(etTg)
+        }
+
+        AlertDialog.Builder(activity)
+            .setTitle("تعديل بيانات باركود الشركة من إعدادات الإعلانات")
+            .setView(box)
+            .setPositiveButton("حفظ") { _, _ ->
+                val updated = JSONObject().apply {
+                    put("companyName", etName.text.toString().trim())
+                    put("address", etAddr.text.toString().trim())
+                    put("phone1", etPh1.text.toString().trim())
+                    put("phone2", etPh2.text.toString().trim())
+                    put("facebook", etFb.text.toString().trim())
+                    put("telegramChannel", etTg.text.toString().trim())
+                }
+                prefs.edit().putString(KEY_COMPANY_CARD_JSON, updated.toString()).apply()
+                Toast.makeText(activity, "تم تحديث بيانات باركود الشركة", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun openVoicePeriodicMessageAndAudioFileDialog(activity: Activity) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val etMsg = EditText(activity).apply {
+            hint = "اكتب رسالة تُنطق أثناء العمل"
+            setText(prefs.getString(KEY_VOICE_SPOKEN_MSG, "تذكير عمل منظومة عائشة بوس") ?: "")
+            minHeight = (52 * dp).toInt()
+        }
+        val etAudio = EditText(activity).apply {
+            hint = "مسار أو اسم ملف صوتي للعرض (اختياري)"
+            setText(prefs.getString(KEY_VOICE_AUDIO_FILE, "") ?: "")
+            minHeight = (52 * dp).toInt()
+        }
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(etMsg)
+            addView(etAudio)
+        }
+        AlertDialog.Builder(activity)
+            .setTitle("الملف الصوتي — النطق الدوري والملف الصوتي")
+            .setView(box)
+            .setPositiveButton("حفظ النص والملف") { _, _ ->
+                prefs.edit()
+                    .putString(KEY_VOICE_SPOKEN_MSG, etMsg.text.toString().trim())
+                    .putString(KEY_VOICE_AUDIO_FILE, etAudio.text.toString().trim())
+                    .apply()
+                val intervals = arrayOf("كل 5 دقائق", "كل 10 دقائق", "كل 30 دقيقة", "كل 60 دقيقة")
+                val mins = listOf(5, 10, 30, 60)
+                AlertDialog.Builder(activity)
+                    .setTitle("اختر وقت النطق أثناء العمل")
+                    .setItems(intervals) { _, idx ->
+                        prefs.edit().putInt(KEY_VOICE_INTERVAL_MIN, mins[idx]).apply()
+                        Toast.makeText(activity, "تم ضبط النطق (${intervals[idx]})", Toast.LENGTH_SHORT).show()
+                    }
+                    .show()
+            }
+            .setNegativeButton("إغلاق", null)
+            .show()
+    }
+
+    fun runAppDataCleanupAndModernAndroidMaintenance(activity: Activity) {
+        AishaBuildCleanupAndSanitizerEngine(appCtx).cleanUnnecessaryIncompleteAndCorruptedFiles()
+        AishaSmartBackupPrinterBalancesAndSmartEngineerEngine(appCtx).executeSmartBackupOnAppLockAndUploadGoogle(null)
+        Toast.makeText(
+            activity,
+            "تم تنظيف التطبيق والبيانات من الملفات المعطوبة وتطبيق وضع صيانة أندرويد الحديث",
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    fun attachUpdateButtonAtBottomOfSettings(activity: Activity, settingsBottomContainer: ViewGroup?): Button? {
+        if (settingsBottomContainer == null) return null
+        settingsBottomContainer.findViewWithTag<View>("AISHA_SETTINGS_BOTTOM_UPDATE_BTN")?.let {
+            settingsBottomContainer.removeView(it)
+        }
+        val dp = settingsBottomContainer.resources.displayMetrics.density
+        val btn = Button(activity).apply {
+            tag = "AISHA_SETTINGS_BOTTOM_UPDATE_BTN"
+            text = "تحديث التطبيق"
+            textSize = 14.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            minHeight = (56 * dp).toInt()
+            minimumHeight = minHeight
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(Color.parseColor("#16A34A"))
+            }
+            setOnClickListener {
+                openStrictDeveloperUpdateAndAntiExploitDialog(activity)
+            }
+        }
+        settingsBottomContainer.addView(btn)
+        return btn
+    }
+
+    fun openStrictDeveloperUpdateAndAntiExploitDialog(activity: Activity) {
+        val strictOn = prefs.getBoolean(KEY_SECURITY_SHIELD_STRICT, true)
+        val options = listOf(
+            "تفعيل/إيقاف الحماية الصارمة ضد هجمات المطورين وغلق الثغرات (${if (strictOn) "مفعّلة بقوة" else "متوقفة"})" to {
+                val next = !strictOn
+                prefs.edit().putBoolean(KEY_SECURITY_SHIELD_STRICT, next).apply()
+                Toast.makeText(
+                    activity,
+                    if (next) "تم تفعيل الحماية الصارمة وغلق الثغرات في صفحة المطور" else "تم إيقاف الحماية الصارمة",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            "إعدادات تحديث التطبيق الصارمة والذكية في صفحة المطور" to {
+                AishaSubAppApkTargetAndErrorFreeSanitizerEngine(activity).openSubAppApkManagerDialog(activity)
+            }
+        )
+        AishaDeveloperTotalTabsMenusAnd100PatternsEngine(activity).showClosableTabDialog(
+            activity = activity,
+            tabTitle = "تحديث التطبيق والحماية الصارمة — المطور",
+            subtitle = "رد الهجمات وغلق الثغرات وإدارة التحديثات الذكية",
+            options = options
+        )
+    }
+}

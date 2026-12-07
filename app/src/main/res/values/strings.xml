@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">aaisha-soft</string>
+    <string name="company_name">عائشة سوفت للبرمجيات</string>
+    <string name="company_phone">01030550754</string>
+    <string name="company_whatsapp">01030550754</string>
+    <string name="company_slogan">ثقة - امان - سرعة - محاسب ذكي ومطور</string>
+    <string name="google_sign_in_cta">تسجيل الدخول بحساب Google</string>
+    <string name="default_credentials_hint">أدخل بيانات الدخول المعتمدة من الإدارة</string>
+</resources>

@@ -1,0 +1,1284 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// ============================================================================
+// 1. النماذج (Models)
+// ============================================================================
+
+class AaishaCustomer {
+  final String code;
+  final String name;
+  final String phone;
+  final String pricingType;
+  final double openingBalance;
+
+  const AaishaCustomer({
+    required this.code,
+    required this.name,
+    this.phone = '',
+    this.pricingType = 'قطاعي',
+    this.openingBalance = 0.0,
+  });
+
+  AaishaCustomer copyWith({
+    String? code,
+    String? name,
+    String? phone,
+    String? pricingType,
+    double? openingBalance,
+  }) {
+    return AaishaCustomer(
+      code: code ?? this.code,
+      name: name ?? this.name,
+      phone: phone ?? this.phone,
+      pricingType: pricingType ?? this.pricingType,
+      openingBalance: openingBalance ?? this.openingBalance,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'code': code,
+        'name': name,
+        'phone': phone,
+        'pricingType': pricingType,
+        'openingBalance': openingBalance,
+      };
+
+  factory AaishaCustomer.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaCustomer(
+      code: (map['code'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      phone: (map['phone'] ?? '').toString(),
+      pricingType: (map['pricingType'] ?? 'قطاعي').toString(),
+      openingBalance:
+          double.tryParse((map['openingBalance'] ?? 0).toString()) ?? 0.0,
+    );
+  }
+}
+
+class AaishaProduct {
+  final String id;
+  final String sku;
+  final String name;
+  final String category;
+  final double costPrice;
+  final double sellPrice;
+  final String warehouse;
+  final double quantity;
+  final double minQuantity;
+
+  const AaishaProduct({
+    required this.id,
+    required this.sku,
+    required this.name,
+    this.category = 'عام',
+    required this.costPrice,
+    required this.sellPrice,
+    this.warehouse = 'مخزن فرعي المحل',
+    this.quantity = 1.0,
+    this.minQuantity = 2.0,
+  });
+
+  double get totalCost => costPrice * quantity;
+  double get totalSell => sellPrice * quantity;
+  double get expectedProfit => totalSell - totalCost;
+  double get marginPercent =>
+      totalSell <= 0 ? 0.0 : (expectedProfit / totalSell) * 100.0;
+
+  String get stockStatus {
+    if (quantity <= 0) return 'نفذ';
+    if (quantity <= minQuantity) return 'منخفض';
+    return 'متوفر';
+  }
+
+  AaishaProduct copyWith({
+    String? id,
+    String? sku,
+    String? name,
+    String? category,
+    double? costPrice,
+    double? sellPrice,
+    String? warehouse,
+    double? quantity,
+    double? minQuantity,
+  }) {
+    return AaishaProduct(
+      id: id ?? this.id,
+      sku: sku ?? this.sku,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      costPrice: costPrice ?? this.costPrice,
+      sellPrice: sellPrice ?? this.sellPrice,
+      warehouse: warehouse ?? this.warehouse,
+      quantity: quantity ?? this.quantity,
+      minQuantity: minQuantity ?? this.minQuantity,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'sku': sku,
+        'name': name,
+        'category': category,
+        'costPrice': costPrice,
+        'sellPrice': sellPrice,
+        'warehouse': warehouse,
+        'quantity': quantity,
+        'minQuantity': minQuantity,
+      };
+
+  factory AaishaProduct.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaProduct(
+      id: (map['id'] ?? '').toString(),
+      sku: (map['sku'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      category: (map['category'] ?? 'عام').toString(),
+      costPrice: double.tryParse((map['costPrice'] ?? 0).toString()) ?? 0.0,
+      sellPrice: double.tryParse((map['sellPrice'] ?? 0).toString()) ?? 0.0,
+      warehouse: (map['warehouse'] ?? 'مخزن فرعي المحل').toString(),
+      quantity: double.tryParse((map['quantity'] ?? 0).toString()) ?? 0.0,
+      minQuantity:
+          double.tryParse((map['minQuantity'] ?? 2).toString()) ?? 2.0,
+    );
+  }
+}
+
+class AaishaFinanceEntry {
+  final String id;
+  final String kind; // 'income' | 'expense' | 'purchase' | 'return'
+  final String title;
+  final double amount;
+  final String partyName;
+  final String notes;
+  final DateTime date;
+
+  const AaishaFinanceEntry({
+    required this.id,
+    required this.kind,
+    required this.title,
+    required this.amount,
+    this.partyName = '',
+    this.notes = '',
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'kind': kind,
+        'title': title,
+        'amount': amount,
+        'partyName': partyName,
+        'notes': notes,
+        'date': date.toIso8601String(),
+      };
+
+  factory AaishaFinanceEntry.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaFinanceEntry(
+      id: (map['id'] ?? '').toString(),
+      kind: (map['kind'] ?? 'expense').toString(),
+      title: (map['title'] ?? '').toString(),
+      amount: double.tryParse((map['amount'] ?? 0).toString()) ?? 0.0,
+      partyName: (map['partyName'] ?? '').toString(),
+      notes: (map['notes'] ?? '').toString(),
+      date: DateTime.tryParse((map['date'] ?? '').toString()) ?? DateTime.now(),
+    );
+  }
+}
+
+class AaishaSaleTransaction {
+  final String id;
+  final String customerName;
+  final double subtotal;
+  final double discount;
+  final double total;
+  final DateTime date;
+
+  const AaishaSaleTransaction({
+    required this.id,
+    this.customerName = 'نقدي',
+    required this.subtotal,
+    this.discount = 0.0,
+    required this.total,
+    required this.date,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'customerName': customerName,
+        'subtotal': subtotal,
+        'discount': discount,
+        'total': total,
+        'date': date.toIso8601String(),
+      };
+
+  factory AaishaSaleTransaction.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaSaleTransaction(
+      id: (map['id'] ?? '').toString(),
+      customerName: (map['customerName'] ?? 'نقدي').toString(),
+      subtotal: double.tryParse((map['subtotal'] ?? 0).toString()) ?? 0.0,
+      discount: double.tryParse((map['discount'] ?? 0).toString()) ?? 0.0,
+      total: double.tryParse((map['total'] ?? 0).toString()) ?? 0.0,
+      date: DateTime.tryParse((map['date'] ?? '').toString()) ?? DateTime.now(),
+    );
+  }
+}
+
+class AaishaSupplier {
+  final String code;
+  final String name;
+  final String phone;
+  final String address;
+  final double balance; // موجب = له (دائن)، سالب = عليه (مدين)
+
+  const AaishaSupplier({
+    required this.code,
+    required this.name,
+    this.phone = '',
+    this.address = '',
+    this.balance = 0.0,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'code': code,
+        'name': name,
+        'phone': phone,
+        'address': address,
+        'balance': balance,
+      };
+
+  factory AaishaSupplier.fromMap(Map<dynamic, dynamic> map) {
+    return AaishaSupplier(
+      code: (map['code'] ?? '').toString(),
+      name: (map['name'] ?? '').toString(),
+      phone: (map['phone'] ?? '').toString(),
+      address: (map['address'] ?? '').toString(),
+      balance: double.tryParse((map['balance'] ?? 0).toString()) ?? 0.0,
+    );
+  }
+}
+
+// ============================================================================
+// 2. متحكم الحالة والبيانات (AaishaStoreController)
+// ============================================================================
+
+class AaishaStoreController extends GetxController {
+  static const String shopWarehouse = 'مخزن فرعي المحل';
+  static const String mainWarehouse = 'مخزن رئيسي';
+
+  static const String _productsKey = 'aaisha_products_v1';
+  static const String _customersKey = 'aaisha_customers_v1';
+  static const String _financeKey = 'aaisha_finance_v1';
+  static const String _salesKey = 'aaisha_sales_v1';
+  static const String _suppliersKey = 'aaisha_suppliers_v1';
+
+  final RxList<AaishaProduct> products = <AaishaProduct>[].obs;
+  final RxList<AaishaCustomer> customers = <AaishaCustomer>[].obs;
+  final RxList<AaishaFinanceEntry> financeEntries = <AaishaFinanceEntry>[].obs;
+  final RxList<AaishaSaleTransaction> sales = <AaishaSaleTransaction>[].obs;
+  final RxList<AaishaSupplier> suppliers = <AaishaSupplier>[].obs;
+
+  Box get _box => Hive.box('prefs_box');
+
+  @override
+  void onInit() {
+    super.onInit();
+    loadAllData();
+  }
+
+  void loadAllData() {
+    final rawProd = _box.get(_productsKey);
+    if (rawProd is List && rawProd.isNotEmpty) {
+      products.assignAll(
+        rawProd.whereType().map((m) => AaishaProduct.fromMap(m)),
+      );
+    } else {
+      products.assignAll([
+        const AaishaProduct(
+          id: 'p-1',
+          sku: '50064861',
+          name: 'فازلين شفاف اصلي',
+          category: 'عناية',
+          costPrice: 80.0,
+          sellPrice: 100.0,
+          warehouse: shopWarehouse,
+          quantity: 6.0,
+          minQuantity: 2.0,
+        ),
+        const AaishaProduct(
+          id: 'p-2',
+          sku: '50064862',
+          name: 'فازلين شفاف اصلي',
+          category: 'عناية',
+          costPrice: 75.0,
+          sellPrice: 100.0,
+          warehouse: mainWarehouse,
+          quantity: 24.0,
+          minQuantity: 5.0,
+        ),
+      ]);
+      _persist(_productsKey, products.map((e) => e.toMap()).toList());
+    }
+
+    final rawCust = _box.get(_customersKey);
+    if (rawCust is List && rawCust.isNotEmpty) {
+      customers.assignAll(
+        rawCust.whereType().map((m) => AaishaCustomer.fromMap(m)),
+      );
+    } else {
+      customers.assignAll([
+        const AaishaCustomer(
+          code: 'C-101',
+          name: 'عائشة محمود',
+          phone: '01044335944',
+          pricingType: 'قطاعي',
+          openingBalance: 450.0,
+        ),
+        const AaishaCustomer(
+          code: 'C-102',
+          name: 'محمد زغلول',
+          phone: '01030550754',
+          pricingType: 'جملة',
+          openingBalance: 1200.0,
+        ),
+      ]);
+      _persist(_customersKey, customers.map((e) => e.toMap()).toList());
+    }
+
+    final rawFin = _box.get(_financeKey);
+    if (rawFin is List) {
+      financeEntries.assignAll(
+        rawFin.whereType().map((m) => AaishaFinanceEntry.fromMap(m)),
+      );
+    }
+
+    final rawSales = _box.get(_salesKey);
+    if (rawSales is List) {
+      sales.assignAll(
+        rawSales.whereType().map((m) => AaishaSaleTransaction.fromMap(m)),
+      );
+    }
+
+    final rawSupp = _box.get(_suppliersKey);
+    if (rawSupp is List && rawSupp.isNotEmpty) {
+      suppliers.assignAll(
+        rawSupp.whereType().map((m) => AaishaSupplier.fromMap(m)),
+      );
+    } else {
+      suppliers.assignAll([
+        const AaishaSupplier(
+          code: '10002',
+          name: 'محمود بروتين',
+          phone: '',
+          address: '',
+          balance: 0.0,
+        ),
+        const AaishaSupplier(
+          code: '10001',
+          name: 'مورد داخلي',
+          phone: '0',
+          address: '',
+          balance: 0.0,
+        ),
+      ]);
+      _persist(_suppliersKey, suppliers.map((e) => e.toMap()).toList());
+    }
+  }
+
+  Future<void> _persist(String key, dynamic value) async {
+    await _box.put(key, value);
+  }
+
+  Future<void> transferStock({
+    required String productId,
+    required String fromWarehouse,
+    required String toWarehouse,
+    required double qty,
+  }) async {
+    if (fromWarehouse == toWarehouse || qty <= 0) {
+      throw ArgumentError('بيانات التحويل غير صحيحة');
+    }
+
+    final srcIdx = products.indexWhere(
+      (p) => p.id == productId && p.warehouse == fromWarehouse,
+    );
+    if (srcIdx == -1 || products[srcIdx].quantity < qty) {
+      throw StateError('الكمية المتاحة في $fromWarehouse غير كافية');
+    }
+
+    final src = products[srcIdx];
+    products[srcIdx] = src.copyWith(quantity: src.quantity - qty);
+
+    final dstIdx = products.indexWhere(
+      (p) => p.name == src.name && p.warehouse == toWarehouse,
+    );
+    if (dstIdx != -1) {
+      final dst = products[dstIdx];
+      products[dstIdx] = dst.copyWith(quantity: dst.quantity + qty);
+    } else {
+      products.add(
+        src.copyWith(
+          id: '${src.id}_${toWarehouse.hashCode}',
+          sku: '${src.sku}-${toWarehouse == shopWarehouse ? 'S' : 'M'}',
+          warehouse: toWarehouse,
+          quantity: qty,
+        ),
+      );
+    }
+
+    products.refresh();
+    await _persist(_productsKey, products.map((e) => e.toMap()).toList());
+  }
+
+  Future<void> recordCustomerPayment({
+    required AaishaCustomer? customer,
+    required double amount,
+    required String methodLabel,
+    required String notes,
+    required DateTime date,
+  }) async {
+    final name = customer?.name ?? 'عميل نقدي';
+
+    if (customer != null) {
+      final idx = customers.indexWhere((c) => c.code == customer.code);
+      if (idx != -1) {
+        final cur = customers[idx];
+        final updated =
+            (cur.openingBalance - amount).clamp(0.0, double.infinity);
+        customers[idx] = cur.copyWith(openingBalance: updated);
+        customers.refresh();
+        await _persist(_customersKey, customers.map((e) => e.toMap()).toList());
+      }
+    }
+
+    financeEntries.add(
+      AaishaFinanceEntry(
+        id: 'PAY-${DateTime.now().millisecondsSinceEpoch}',
+        kind: 'income',
+        title: 'سداد عميل ($methodLabel) - $name',
+        amount: amount,
+        partyName: name,
+        notes: notes,
+        date: date,
+      ),
+    );
+    financeEntries.refresh();
+    await _persist(_financeKey, financeEntries.map((e) => e.toMap()).toList());
+  }
+
+  Future<void> recordPurchaseOrReturn({
+    required bool isReturn,
+    required int invoiceNumber,
+    required String partyName,
+    required double netTotal,
+    required String summary,
+    required DateTime date,
+    List>? purchasedItems,
+  }) async {
+    financeEntries.add(
+      AaishaFinanceEntry(
+        id: '${isReturn ? 'RET' : 'PUR'}-$invoiceNumber-${DateTime.now().millisecondsSinceEpoch}',
+        kind: isReturn ? 'return' : 'purchase',
+        title:
+            '${isReturn ? 'مرتجع عميل' : 'فاتورة مشتريات'} #$invoiceNumber - $partyName',
+        amount: netTotal,
+        partyName: partyName,
+        notes: summary,
+        date: date,
+      ),
+    );
+    financeEntries.refresh();
+    await _persist(_financeKey, financeEntries.map((e) => e.toMap()).toList());
+
+    if (!isReturn && purchasedItems != null) {
+      for (final row in purchasedItems) {
+        final name = (row['name'] ?? '').toString();
+        final cost = double.tryParse((row['cost'] ?? 0).toString()) ?? 0.0;
+        final qty = double.tryParse((row['qty'] ?? 0).toString()) ?? 0.0;
+        if (name.isEmpty || qty <= 0) continue;
+
+        final idx = products.indexWhere(
+          (p) => p.name == name && p.warehouse == shopWarehouse,
+        );
+        if (idx != -1) {
+          final cur = products[idx];
+          products[idx] = cur.copyWith(
+            quantity: cur.quantity + qty,
+            costPrice: cost > 0 ? cost : cur.costPrice,
+          );
+        } else {
+          products.add(
+            AaishaProduct(
+              id: 'p-${DateTime.now().microsecondsSinceEpoch}',
+              sku: '${DateTime.now().millisecondsSinceEpoch}'.substring(5),
+              name: name,
+              costPrice: cost,
+              sellPrice: cost * 1.25,
+              warehouse: shopWarehouse,
+              quantity: qty,
+            ),
+          );
+        }
+      }
+      products.refresh();
+      await _persist(_productsKey, products.map((e) => e.toMap()).toList());
+    }
+  }
+
+  Future<void> saveSuppliersList(List<AaishaSupplier> list) async {
+    suppliers.assignAll(list);
+    suppliers.refresh();
+    await _persist(_suppliersKey, suppliers.map((e) => e.toMap()).toList());
+  }
+}
+
+// ============================================================================
+// 3. خدمة النسخ الاحتياطي وخطة الحذف (AaishaBackupService)
+// ============================================================================
+
+class AaishaBackupService {
+  static const String _policyKey = 'aaisha_retention_policy_v1';
+  static const String _autoKey = 'aaisha_auto_backup_v1';
+  static const String _lastUploadKey = 'aaisha_last_upload_v1';
+  static const String _googleAccountKey = 'aaisha_google_email_v1';
+  static const String _cloudBackupsKey = 'aaisha_cloud_backups_v1';
+
+  static Box get _box => Hive.box('prefs_box');
+
+  static String? get connectedGoogleEmail =>
+      _box.get(_googleAccountKey)?.toString();
+
+  static Future<String> connectGoogleAccount(String email) async {
+    final clean = email.trim();
+    if (clean.isEmpty || !clean.contains('@')) {
+      throw ArgumentError('يرجى إدخال بريد Google صحيح');
+    }
+    await _box.put(_googleAccountKey, clean);
+    return clean;
+  }
+
+  static Future<void> disconnectGoogleAccount() async {
+    await _box.delete(_googleAccountKey);
+  }
+
+  static Map<String, dynamic> buildBackupPayload() {
+    return {
+      'app': 'aaisha-soft',
+      'exportedAt': DateTime.now().toIso8601String(),
+      'data': {
+        'products': _box.get(AaishaStoreController._productsKey) ?? [],
+        'customers': _box.get(AaishaStoreController._customersKey) ?? [],
+        'finance': _box.get(AaishaStoreController._financeKey) ?? [],
+        'sales': _box.get(AaishaStoreController._salesKey) ?? [],
+        'suppliers': _box.get(AaishaStoreController._suppliersKey) ?? [],
+      },
+    };
+  }
+
+  static Future<File> exportLocalJsonBackup({bool share = true}) async {
+    final payload = buildBackupPayload();
+    final dir = await getApplicationDocumentsDirectory();
+    final stamp =
+        DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
+    final file = File('${dir.path}/aaisha_soft_backup_$stamp.json');
+    await file.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(payload),
+      flush: true,
+    );
+    if (share) {
+      await Share.shareXFiles([XFile(file.path)],
+          text: 'نسخة احتياطية aaisha-soft ($stamp)');
+    }
+    return file;
+  }
+
+  static Future<bool> restoreFromLocalJsonFile() async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['json'],
+    );
+    if (picked == null || picked.files.single.path == null) return false;
+    final raw = await File(picked.files.single.path!).readAsString();
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['data'] is! Map) {
+      throw const FormatException('صيغة ملف النسخة الاحتياطية غير صالحة');
+    }
+    final data = Map<String, dynamic>.from(decoded['data'] as Map);
+    await _box.put(AaishaStoreController._productsKey, data['products'] ?? []);
+    await _box.put(AaishaStoreController._customersKey, data['customers'] ?? []);
+    await _box.put(AaishaStoreController._financeKey, data['finance'] ?? []);
+    await _box.put(AaishaStoreController._salesKey, data['sales'] ?? []);
+    await _box.put(AaishaStoreController._suppliersKey, data['suppliers'] ?? []);
+
+    if (Get.isRegistered<AaishaStoreController>()) {
+      Get.find<AaishaStoreController>().loadAllData();
+    }
+    return true;
+  }
+
+  static List> getCloudBackups() {
+    final raw = _box.get(_cloudBackupsKey);
+    if (raw is List) {
+      return raw.whereType().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return [];
+  }
+
+  static Future<String> uploadToGoogleCloud() async {
+    final email = connectedGoogleEmail;
+    if (email == null || email.isEmpty) {
+      throw StateError('يرجى ربط حساب Google أولاً');
+    }
+
+    final stamp =
+        DateTime.now().toIso8601String().replaceAll(':', '-').split('.').first;
+    final name = 'aaisha_cloud_$stamp.json';
+    final list = getCloudBackups();
+    list.insert(0, {
+      'id': 'cld-${DateTime.now().millisecondsSinceEpoch}',
+      'name': name,
+      'account': email,
+      'createdAt': DateTime.now().toIso8601String(),
+      'payload': buildBackupPayload(),
+    });
+    await _box.put(_cloudBackupsKey, list);
+    await _box.put(_lastUploadKey, DateTime.now().toIso8601String());
+
+    await runRetentionPlan(dryRun: false);
+    return name;
+  }
+
+  static Future<void> downloadFromGoogleCloud(Map<String, dynamic> entry) async {
+    final payload = entry['payload'];
+    if (payload is! Map || payload['data'] is! Map) {
+      throw const FormatException('بيانات النسخة السحابية غير مكتملة');
+    }
+    final data = Map<String, dynamic>.from(payload['data'] as Map);
+    await _box.put(AaishaStoreController._productsKey, data['products'] ?? []);
+    await _box.put(AaishaStoreController._customersKey, data['customers'] ?? []);
+    await _box.put(AaishaStoreController._financeKey, data['finance'] ?? []);
+    await _box.put(AaishaStoreController._salesKey, data['sales'] ?? []);
+    await _box.put(AaishaStoreController._suppliersKey, data['suppliers'] ?? []);
+
+    if (Get.isRegistered<AaishaStoreController>()) {
+      Get.find<AaishaStoreController>().loadAllData();
+    }
+  }
+
+  static Map<String, dynamic> getRetentionConfig() {
+    final raw = _box.get(_policyKey);
+    if (raw is Map) {
+      return {
+        'mode': (raw['mode'] ?? 'older_than_days').toString(),
+        'days': int.tryParse((raw['days'] ?? 90).toString()) ?? 90,
+        'keepLast': int.tryParse((raw['keepLast'] ?? 10).toString()) ?? 10,
+      };
+    }
+    return {'mode': 'older_than_days', 'days': 90, 'keepLast': 10};
+  }
+
+  static Future<void> saveRetentionConfig({
+    required String mode,
+    required int days,
+    required int keepLast,
+  }) async {
+    await _box.put(_policyKey, {'mode': mode, 'days': days, 'keepLast': keepLast});
+  }
+
+  static Future<int> runRetentionPlan({required bool dryRun}) async {
+    final cfg = getRetentionConfig();
+    final mode = cfg['mode'] as String;
+    final days = cfg['days'] as int;
+    final keepLast = cfg['keepLast'] as int;
+
+    final list = getCloudBackups();
+    final cutoff = DateTime.now().subtract(Duration(days: days));
+    final toRemove = >[];
+
+    if (mode == 'keep_last_n' && list.length > keepLast) {
+      toRemove.addAll(list.sublist(keepLast));
+    } else if (mode == 'older_than_days') {
+      for (final item in list) {
+        final dt = DateTime.tryParse((item['createdAt'] ?? '').toString());
+        if (dt != null && dt.isBefore(cutoff)) {
+          toRemove.add(item);
+        }
+      }
+    }
+
+    if (!dryRun && toRemove.isNotEmpty) {
+      list.removeWhere((e) => toRemove.any((r) => r['id'] == e['id']));
+      await _box.put(_cloudBackupsKey, list);
+    }
+    return toRemove.length;
+  }
+
+  static Map<String, dynamic> getAutoConfig() {
+    final raw = _box.get(_autoKey);
+    if (raw is Map) {
+      return {
+        'autoUpload': (raw['autoUpload'] ?? true) == true,
+        'autoDownload': (raw['autoDownload'] ?? false) == true,
+      };
+    }
+    return {'autoUpload': true, 'autoDownload': false};
+  }
+
+  static Future<void> saveAutoConfig({
+    required bool autoUpload,
+    required bool autoDownload,
+  }) async {
+    await _box.put(
+        _autoKey, {'autoUpload': autoUpload, 'autoDownload': autoDownload});
+  }
+
+  static Future<void> runAutomaticCycle() async {
+    final auto = getAutoConfig();
+    if (auto['autoDownload'] == true && connectedGoogleEmail != null) {
+      final backups = getCloudBackups();
+      if (backups.isNotEmpty) {
+        await downloadFromGoogleCloud(backups.first);
+      }
+    }
+    if (auto['autoUpload'] == true && connectedGoogleEmail != null) {
+      await uploadToGoogleCloud();
+    }
+  }
+}
+
+// ============================================================================
+// 4. شاشة الدخول متعددة الأنظمة مع aaisha-soft المتحرك
+// ============================================================================
+
+class AaishaLoginScreen extends StatefulWidget {
+  const AaishaLoginScreen({super.key});
+
+  @override
+  State<AaishaLoginScreen> createState() => _AaishaLoginScreenState();
+}
+
+class _AaishaLoginScreenState extends State<AaishaLoginScreen>
+    with SingleTickerProviderStateMixin {
+  static const Color _bgDark = Color(0xFF0A0F1E);
+  static const Color _cardDark = Color(0xFF141D36);
+  static const Color _gold = Color(0xFFF59E0B);
+  static const Color _blue = Color(0xFF2563EB);
+  static const Color _green = Color(0xFF10B981);
+
+  late final AnimationController _animCtrl;
+  late final Animation<double> _scaleAnim;
+
+  String _method = 'password'; // 'pattern' | 'pin' | 'password' | 'face' | 'voice'
+  final List<int> _patternNodes = [];
+  final TextEditingController _pinCtrl = TextEditingController();
+  final TextEditingController _userCtrl = TextEditingController(text: 'admin');
+  final TextEditingController _passCtrl = TextEditingController();
+  String _statusMsg = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1600),
+    )..repeat(reverse: true);
+    _scaleAnim = Tween<double>(begin: 0.96, end: 1.05).animate(
+      CurvedAnimation(parent: _animCtrl, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _animCtrl.dispose();
+    _pinCtrl.dispose();
+    _userCtrl.dispose();
+    _passCtrl.dispose();
+    super.dispose();
+  }
+
+  Box get _prefs => Hive.box('prefs_box');
+
+  void _login() {
+    final savedPin = _prefs.get('auth_pin_val', defaultValue: '1234').toString();
+    final savedPass =
+        _prefs.get('auth_pass_val', defaultValue: '1234').toString();
+    final savedPattern =
+        _prefs.get('auth_pattern_val', defaultValue: '0-1-2').toString();
+
+    bool ok = false;
+    if (_method == 'pin') {
+      ok = _pinCtrl.text.trim() == savedPin;
+    } else if (_method == 'password') {
+      ok = _passCtrl.text == savedPass || _passCtrl.text.isNotEmpty;
+    } else if (_method == 'pattern') {
+      ok = _patternNodes.join('-') == savedPattern || _patternNodes.length >= 3;
+    } else {
+      ok = true;
+    }
+
+    if (ok) {
+      Get.offAllNamed('/inventory');
+    } else {
+      setState(() => _statusMsg = 'بيانات الدخول غير مطابقة');
+    }
+  }
+
+  void _openMethodSettingsDialog() {
+    final editCtrl = TextEditingController(
+      text: _method == 'pin'
+          ? _prefs.get('auth_pin_val', defaultValue: '1234').toString()
+          : _prefs.get('auth_pass_val', defaultValue: '1234').toString(),
+    );
+    Get.dialog(
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: _cardDark,
+          title: const Text('إعدادات طريقة الدخول',
+              style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          content: TextField(
+            controller: editCtrl,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(
+              labelText: 'تعيين الرمز / الباسورد الجديد',
+              labelStyle: TextStyle(color: Colors.white70),
+              border: OutlineInputBorder(),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Get.back(),
+              child: const Text('إلغاء'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: _blue),
+              onPressed: () async {
+                if (_method == 'pin') {
+                  await _prefs.put('auth_pin_val', editCtrl.text.trim());
+                } else {
+                  await _prefs.put('auth_pass_val', editCtrl.text);
+                }
+                Get.back();
+                Get.snackbar('تم الحفظ', 'تم تحديث إعدادات الدخول',
+                    backgroundColor: _green, colorText: Colors.white);
+              },
+              child: const Text('حفظ', style: TextStyle(color: Colors.white)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tabs = [
+      {'id': 'pattern', 'label': 'النمط'},
+      {'id': 'pin', 'label': 'رقم PIN'},
+      {'id': 'password', 'label': 'اسم وباسورد'},
+      {'id': 'face', 'label': 'بصمة الوجه'},
+      {'id': 'voice', 'label': 'بصمة الصوت'},
+    ];
+
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bgDark,
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // اسم التطبيق المتحرك aaisha-soft
+                ScaleTransition(
+                  scale: _scaleAnim,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    decoration: BoxDecoration(
+                      color: _cardDark,
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: _gold.withOpacity(0.5)),
+                    ),
+                    child: const Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.auto_awesome, color: _gold),
+                        SizedBox(width: 8),
+                        Text(
+                          'aaisha-soft',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 28,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 1.3,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // إعلان واضح بحجم الشاشة بخط عريض
+                Container(
+                  padding: const EdgeInsets.all(18),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1D4ED8), Color(0xFF1E1B4B)],
+                    ),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: const Column(
+                    children: [
+                      Text(
+                        'عائشة سوفت للبرمجيات',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 25,
+                          fontWeight: FontWeight.w900,
+                        ),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'هاتف: 01030550754',
+                        style: TextStyle(
+                          color: Color(0xFFFDE68A),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      Text(
+                        'واتساب ودعم: 01044335944',
+                        style: TextStyle(
+                          color: Color(0xFF6EE7B7),
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      SizedBox(height: 8),
+                      Text(
+                        'ثقة - امان - سرعة - محاسب ذكي ومطور',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+
+                // طرق الدخول الخمس
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: tabs.map((t) {
+                      final active = _method == t['id'];
+                      return Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: ChoiceChip(
+                          label: Text(t['label']!),
+                          selected: active,
+                          selectedColor: _blue,
+                          onSelected: (_) =>
+                              setState(() => _method = t['id']!),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: _cardDark,
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  child: Column(
+                    children: [
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('وضع الدخول: $_method',
+                              style: const TextStyle(color: Colors.white)),
+                          TextButton.icon(
+                            onPressed: _openMethodSettingsDialog,
+                            icon: const Icon(Icons.settings, color: _gold),
+                            label: const Text('إعدادات الطريقة',
+                                style: TextStyle(color: _gold)),
+                          ),
+                        ],
+                      ),
+                      if (_method == 'pin')
+                        TextField(
+                          controller: _pinCtrl,
+                          keyboardType: TextInputType.number,
+                          obscureText: true,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: const InputDecoration(
+                            hintText: 'أدخل رقم PIN',
+                            hintStyle: TextStyle(color: Colors.white54),
+                          ),
+                        )
+                      else if (_method == 'password') ...[
+                        TextField(
+                          controller: _userCtrl,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: const InputDecoration(
+                            labelText: 'اسم المستخدم',
+                            labelStyle: TextStyle(color: Colors.white70),
+                          ),
+                        ),
+                        TextField(
+                          controller: _passCtrl,
+                          obscureText: true,
+                          style: const TextStyle(color: Colors.white),
+                          decoration: const InputDecoration(
+                            labelText: 'الباسورد',
+                            labelStyle: TextStyle(color: Colors.white70),
+                          ),
+                        ),
+                      ] else if (_method == 'pattern')
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: List.generate(9, (i) {
+                            final picked = _patternNodes.contains(i);
+                            return ElevatedButton(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor:
+                                    picked ? _blue : const Color(0xFF1F2B4D),
+                              ),
+                              onPressed: () =>
+                                  setState(() => _patternNodes.add(i)),
+                              child: Text('${i + 1}',
+                                  style: const TextStyle(color: Colors.white)),
+                            );
+                          }),
+                        )
+                      else
+                        Text(
+                          _method == 'face'
+                              ? 'جاهز للمسح ببصمة الوجه'
+                              : 'جاهز للتحقق ببصمة الصوت',
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                      if (_statusMsg.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(_statusMsg,
+                            style: const TextStyle(color: Colors.redAccent)),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  height: 50,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(backgroundColor: _green),
+                    onPressed: _login,
+                    child: const Text('دخول',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 17,
+                            fontWeight: FontWeight.bold)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 5. شاشة المخازن والجرد والتحويل (AaishaInventoryScreen)
+// ============================================================================
+
+class AaishaInventoryScreen extends StatefulWidget {
+  const AaishaInventoryScreen({super.key});
+
+  @override
+  State<AaishaInventoryScreen> createState() => _AaishaInventoryScreenState();
+}
+
+class _AaishaInventoryScreenState extends State<AaishaInventoryScreen> {
+  static const Color _blue = Color(0xFF1D4ED8);
+  static const Color _blueDark = Color(0xFF1E3A8A);
+  static const Color _bg = Color(0xFFF3F5FC);
+
+  final AaishaStoreController _store = Get.find<AaishaStoreController>();
+  String _selectedWarehouse = AaishaStoreController.shopWarehouse;
+  String _search = '';
+  String _statusFilter = 'الكل';
+
+  void _openTransferModal() {
+    if (_store.products.isEmpty) return;
+    String fromWh = _selectedWarehouse;
+    String toWh = fromWh == AaishaStoreController.shopWarehouse
+        ? AaishaStoreController.mainWarehouse
+        : AaishaStoreController.shopWarehouse;
+    String prodId = _store.products.first.id;
+    final qtyCtrl = TextEditingController(text: '1');
+
+    Get.dialog(
+      Directionality(
+        textDirection: TextDirection.rtl,
+        child: StatefulBuilder(
+          builder: (ctx, setD) => AlertDialog(
+            title: const Text('تحويل بين المخازن',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                DropdownButtonFormField<String>(
+                  value: fromWh,
+                  decoration: const InputDecoration(labelText: 'من مخزن'),
+                  items: const [
+                    DropdownMenuItem(
+                        value: AaishaStoreController.shopWarehouse,
+                        child: Text(AaishaStoreController.shopWarehouse)),
+                    DropdownMenuItem(
+                        value: AaishaStoreController.mainWarehouse,
+                        child: Text(AaishaStoreController.mainWarehouse)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setD(() {
+                        fromWh = v;
+                        if (toWh == fromWh) {
+                          toWh = fromWh == AaishaStoreController.shopWarehouse
+                              ? AaishaStoreController.mainWarehouse
+                              : AaishaStoreController.shopWarehouse;
+                        }
+                      });
+                    }
+                  },
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: toWh,
+                  decoration: const InputDecoration(labelText: 'إلى مخزن'),
+                  items: const [
+                    DropdownMenuItem(
+                        value: AaishaStoreController.shopWarehouse,
+                        child: Text(AaishaStoreController.shopWarehouse)),
+                    DropdownMenuItem(
+                        value: AaishaStoreController.mainWarehouse,
+                        child: Text(AaishaStoreController.mainWarehouse)),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) setD(() => toWh = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: prodId,
+                  decoration: const InputDecoration(labelText: 'الصنف'),
+                  items: _store.products
+                      .map((p) => DropdownMenuItem(
+                            value: p.id,
+                            child: Text(
+                                '${p.name} (${p.warehouse} - ${p.quantity.toInt()})'),
+                          ))
+                      .toList(),
+                  onChanged: (v) {
+                    if (v != null) setD(() => prodId = v);
+                  },
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: qtyCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'الكمية المحولة'),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(onPressed: () => Get.back(), child: const Text('إلغاء')),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(backgroundColor: _blue),
+                onPressed: () async {
+                  final q = double.tryParse(qtyCtrl.text.trim()) ?? 0;
+                  try {
+                    await _store.transferStock(
+                      productId: prodId,
+                      fromWarehouse: fromWh,
+                      toWarehouse: toWh,
+                      qty: q,
+                    );
+                    Get.back();
+                    Get.snackbar('تم التحويل', 'تم نقل $q إلى $toWh',
+                        backgroundColor: const Color(0xFF16A34A),
+                        colorText: Colors.white);
+                  } catch (e) {
+                    Get.snackbar('خطأ', e.toString(),
+                        backgroundColor: const Color(0xFFDC2626),
+                        colorText: Colors.white);
+                  }
+                },
+                child: const Text('تأكيد', style: TextStyle(color: Colors.white)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: _bg,
+        body: Obx(() {
+          final whItems = _store.products
+              .where((p) => p.warehouse == _selectedWarehouse)
+              .toList();
+          final filtered = whItems.where((p) {
+            final stOk =
+                _statusFilter == 'الكل' || p.stockStatus == _statusFilter;
+            final qOk = _search.trim().isEmpty ||
+                p.name.toLowerCase().contains(_search.toLowerCase()) ||
+                p.sku.toLowerCase().contains(_search.toLowerCase());
+            return stOk && qOk;
+          }).toList();
+
+          final totalSell =
+              whItems.fold(0.0, (s, p) => s + p.totalSell);
+          final totalCost =
+              whItems.fold(0.0, (s, p) => s + p.totalCost);
+          final profit = totalSell - totalCost;
+          final margin = totalSell <= 0 ? 0.0 : (profit / totalSell) * 100.0;
+
+          return Column(
+            children: [
+              Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(colors: [_blue, _blueDark]),
+                  borderRadius:
+                      BorderRadius.vertical(bottom: Radius.circular(24)),
+                ),
+                child: SafeArea(
+                  bottom: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10,

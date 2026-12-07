@@ -1,0 +1,775 @@
+AishaEngineFileItem(
+    fileName = "AishaCompleteSettingsMenuBundlerEngine.kt",
+    roleTitleAr = "دمج وتنسيق الخيارات الأساسية لقائمة الضبط دفعة واحدة مع إزالة أي تكرار تلقائياً",
+    categoryAr = "قائمة الضبط الشاملة v.12.6",
+    action = { act ->
+        AishaCompleteSettingsMenuBundlerEngine(act).openCompleteFormattedSettingsMenuDialog(act)
+    }
+)
+fun attachCompleteFormattedSettingsMenu(
+    activity: Activity,
+    menuContainer: ViewGroup?,
+    extraEntries: List<SettingsMenuEntry> = emptyList()
+): View? {
+    return AishaCompleteSettingsMenuBundlerEngine(activity)
+        .attachCompleteFormattedSettingsMenu(activity, menuContainer, extraEntries)
+}
+
+fun openCompleteFormattedSettingsMenu(
+    activity: Activity,
+    extraEntries: List<SettingsMenuEntry> = emptyList()
+) {
+    AishaCompleteSettingsMenuBundlerEngine(activity)
+        .openCompleteFormattedSettingsMenuDialog(activity, extraEntries)
+}
+package com.aishastore.pos.v126
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.Toast
+
+data class SettingsMenuEntry(
+    val titleAr: String,
+    val action: (Activity) -> Unit
+)
+
+class AishaSettingsMenuPrinterDeduplicatorEngine(private val context: Context) {
+
+    private val appCtx = context.applicationContext
+    private val defaultsEngine = AishaConfigurableSystemDefaultsEngine(appCtx)
+
+    private companion object {
+        const val PRINTER_ENTRY_TITLE = "إعداد الطباعة"
+        const val SETTINGS_MENU_BOX_TAG = "AISHA_FORMATTED_DEDUP_SETTINGS_MENU_BOX"
+    }
+
+    // ---------------------------------------------------------
+    // 1. تجميع وإلغاء المكرر من عناصر قائمة الضبط وإضافة إعداد الطباعة
+    // ---------------------------------------------------------
+    fun buildFormattedDeduplicatedSettingsEntries(
+        existingEntries: List<SettingsMenuEntry> = emptyList()
+    ): List<SettingsMenuEntry> {
+        val printerEntry = SettingsMenuEntry(
+            titleAr = PRINTER_ENTRY_TITLE,
+            action = { act ->
+                AishaPrinterSettingsExactUiEngine(act).openExactPrinterSettingsScreen(act)
+            }
+        )
+
+        val combined = listOf(printerEntry) + existingEntries
+        val seenKeys = mutableSetOf<String>()
+        val uniqueFormatted = mutableListOf<SettingsMenuEntry>()
+
+        for (entry in combined) {
+            val cleanTitle = entry.titleAr.trim()
+            if (cleanTitle.isEmpty()) continue
+            val normalizedKey = cleanTitle
+                .replace("أ", "ا")
+                .replace("إ", "ا")
+                .replace("آ", "ا")
+                .replace("ة", "ه")
+                .replace("ى", "ي")
+                .lowercase()
+
+            if (seenKeys.add(normalizedKey)) {
+                uniqueFormatted.add(entry.copy(titleAr = cleanTitle))
+            }
+        }
+
+        AishaElite10GlobalTricks.logToBlackBox(
+            actorUsername = defaultsEngine.getCurrentProfile().defaultSenderName,
+            eventCode = "SETTINGS_MENU_PRINTER_ADDED_DEDUPED",
+            targetId = "SETTINGS_MENU",
+            amount = uniqueFormatted.size.toDouble(),
+            description = "إضافة إعداد الطباعة إلى قائمة الضبط وتنسيق ${uniqueFormatted.size} عنصر بدون تكرار"
+        )
+
+        return uniqueFormatted
+    }
+
+    // ---------------------------------------------------------
+    // 2. عرض وتنسيق قائمة الضبط في حاوية الشاشة بدون تكرار
+    // ---------------------------------------------------------
+    fun attachFormattedSettingsMenu(
+        activity: Activity,
+        menuContainer: ViewGroup?,
+        existingEntries: List<SettingsMenuEntry> = emptyList()
+    ): View? {
+        val container = menuContainer ?: return null
+        container.findViewWithTag<View>(SETTINGS_MENU_BOX_TAG)?.let { container.removeView(it) }
+
+        val entries = buildFormattedDeduplicatedSettingsEntries(existingEntries)
+        val dp = container.resources.displayMetrics.density
+        val pad = (12 * dp).toInt()
+
+        val menuBox = LinearLayout(activity).apply {
+            tag = SETTINGS_MENU_BOX_TAG
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(pad, pad, pad, pad)
+        }
+
+        entries.forEachIndexed { idx, item ->
+            val isPrinter = item.titleAr == PRINTER_ENTRY_TITLE
+            val btn = Button(activity).apply {
+                text = item.titleAr
+                textSize = 14.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                minHeight = (54 * dp).toInt()
+                minimumHeight = minHeight
+                maxLines = 2
+                ellipsize = null
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding((14 * dp).toInt(), (10 * dp).toInt(), (14 * dp).toInt(), (10 * dp).toInt())
+                setTextColor(if (isPrinter) Color.parseColor("#080A18") else Color.WHITE)
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(
+                        if (isPrinter) Color.parseColor("#06B6D4")
+                        else Color.parseColor("#131836")
+                    )
+                    setStroke(
+                        (1.2f * dp).toInt(),
+                        if (isPrinter) Color.parseColor("#67E8F9") else Color.parseColor("#263066")
+                    )
+                }
+                setOnClickListener {
+                    item.action(activity)
+                }
+            }
+
+            menuBox.addView(
+                btn,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    if (idx > 0) topMargin = (8 * dp).toInt()
+                }
+            )
+        }
+
+        container.addView(menuBox, 0)
+        return menuBox
+    }
+
+    fun openFormattedSettingsMenuDialog(
+        activity: Activity,
+        extraEntries: List<SettingsMenuEntry> = emptyList()
+    ) {
+        val entries = buildFormattedDeduplicatedSettingsEntries(extraEntries)
+        val options = entries.map { it.titleAr to { it.action(activity) } }
+        AishaDeveloperTotalTabsMenusAnd100PatternsEngine(activity).showClosableTabDialog(
+            activity = activity,
+            tabTitle = "قائمة الضبط",
+            subtitle = "منسقة وبدون تكرار • تتضمن إعداد الطباعة",
+            options = options
+        )
+    }
+}
+fun attachFormattedSettingsMenu(
+    activity: Activity,
+    menuContainer: ViewGroup?,
+    existingEntries: List<SettingsMenuEntry> = emptyList()
+): View? {
+    return AishaSettingsMenuPrinterDeduplicatorEngine(activity)
+        .attachFormattedSettingsMenu(activity, menuContainer, existingEntries)
+}
+
+fun openFormattedSettingsMenu(
+    activity: Activity,
+    extraEntries: List<SettingsMenuEntry> = emptyList()
+) {
+    AishaSettingsMenuPrinterDeduplicatorEngine(activity)
+        .openFormattedSettingsMenuDialog(activity, extraEntries)
+}
+AishaEngineFileItem(
+    fileName = "AishaSettingsMenuPrinterDeduplicatorEngine.kt",
+    roleTitleAr = "إضافة إعداد الطباعة إلى قائمة الضبط مع التنسيق وإلغاء العناصر المكررة",
+    categoryAr = "قائمة الضبط v.12.6",
+    action = { act ->
+        AishaSettingsMenuPrinterDeduplicatorEngine(act).openFormattedSettingsMenuDialog(act)
+    }
+)
+package com.aishastore.pos.v126
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+
+data class PrinterExactUiState(
+    val qualityScale: Float = 2.0f,
+    val printWidthPx: Int = 500,
+    val fontSizePt: Int = 14,
+    val copiesCount: Int = 1,
+    val templateNumber: Int = 1
+)
+
+class AishaPrinterSettingsExactUiEngine(private val context: Context) {
+
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("aisha_soft_v12_6_printer_exact_ui", Context.MODE_PRIVATE)
+    private val defaultsEngine = AishaConfigurableSystemDefaultsEngine(appCtx)
+
+    private companion object {
+        const val KEY_QUALITY = "printer_ui_quality_scale"
+        const val KEY_WIDTH_PX = "printer_ui_width_px"
+        const val KEY_FONT_PT = "printer_ui_font_pt"
+        const val KEY_COPIES = "printer_ui_copies_count"
+        const val KEY_TEMPLATE = "printer_ui_template_num"
+
+        const val BG_SCREEN = "#080A18"
+        const val BG_CARD = "#131836"
+        const val BG_CHIP_IDLE = "#1D244D"
+        const val STROKE_CARD = "#263066"
+        const val ACCENT_CYAN = "#06B6D4"
+        const val ACCENT_PURPLE = "#8B5CF6"
+        const val ACCENT_GREEN = "#10B981"
+        const val ACCENT_AMBER = "#F59E0B"
+        const val TEXT_MUTED = "#94A3B8"
+    }
+
+    fun getCurrentState(): PrinterExactUiState {
+        return PrinterExactUiState(
+            qualityScale = prefs.getFloat(KEY_QUALITY, 2.0f),
+            printWidthPx = prefs.getInt(KEY_WIDTH_PX, 500),
+            fontSizePt = prefs.getInt(KEY_FONT_PT, 14),
+            copiesCount = prefs.getInt(KEY_COPIES, 1),
+            templateNumber = prefs.getInt(KEY_TEMPLATE, 1)
+        )
+    }
+
+    fun saveState(state: PrinterExactUiState) {
+        prefs.edit()
+            .putFloat(KEY_QUALITY, state.qualityScale)
+            .putInt(KEY_WIDTH_PX, state.printWidthPx)
+            .putInt(KEY_FONT_PT, state.fontSizePt)
+            .putInt(KEY_COPIES, state.copiesCount)
+            .putInt(KEY_TEMPLATE, state.templateNumber)
+            .apply()
+
+        AishaElite10GlobalTricks.logToBlackBox(
+            actorUsername = defaultsEngine.getCurrentProfile().defaultSenderName,
+            eventCode = "PRINTER_EXACT_UI_SAVED",
+            targetId = "TPL_${state.templateNumber}",
+            amount = state.fontSizePt.toDouble(),
+            description = "حفظ إعدادات الطابعة: نموذج ${state.templateNumber} | نسخ ${state.copiesCount} | خط ${state.fontSizePt}pt | عرض ${state.printWidthPx}px | جودة x${state.qualityScale}"
+        )
+    }
+
+    fun resetToDefaultState(): PrinterExactUiState {
+        val def = PrinterExactUiState()
+        saveState(def)
+        return def
+    }
+
+    fun openExactPrinterSettingsScreen(activity: Activity) {
+        val dp = activity.resources.displayMetrics.density
+        val pad = (14 * dp).toInt()
+        val gap = (12 * dp).toInt()
+
+        val rootScroll = ScrollView(activity).apply {
+            setBackgroundColor(Color.parseColor(BG_SCREEN))
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+        }
+
+        val mainCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, (24 * dp).toInt())
+        }
+        rootScroll.addView(mainCol)
+
+        var dialogRef: AlertDialog? = null
+
+        fun rebuildUi() {
+            mainCol.removeAllViews()
+            val st = getCurrentState()
+
+            // الهيدر العلوي: إعدادات الطابعة + زر إعادة/تحديث
+            val topHeader = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, (4 * dp).toInt(), 0, gap)
+            }
+            val tvTitle = TextView(activity).apply {
+                text = "إعدادات الطابعة"
+                textSize = 20f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+            val btnResetTop = Button(activity).apply {
+                text = "↻"
+                textSize = 18f
+                setTextColor(Color.WHITE)
+                background = null
+                minWidth = (44 * dp).toInt()
+                minHeight = (44 * dp).toInt()
+                setOnClickListener {
+                    resetToDefaultState()
+                    rebuildUi()
+                    Toast.makeText(activity, "تمت استعادة الإعدادات الافتراضية", Toast.LENGTH_SHORT).show()
+                }
+            }
+            topHeader.addView(tvTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            topHeader.addView(btnResetTop)
+            mainCol.addView(topHeader)
+
+            // 1. بطاقة الإعدادات الحالية (تحفظ تلقائياً عند التغيير)
+            val currentSummaryCard = createCardContainer(activity, dp)
+            val topSummaryRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleBlock = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val tvCurTitle = TextView(activity).apply {
+                text = "الإعدادات الحالية"
+                textSize = 16.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+            val tvCurSub = TextView(activity).apply {
+                text = "تُحفظ تلقائياً عند التغيير"
+                textSize = 12f
+                setTextColor(Color.parseColor(TEXT_MUTED))
+            }
+            titleBlock.addView(tvCurTitle)
+            titleBlock.addView(tvCurSub)
+
+            val printerBadge = TextView(activity).apply {
+                text = "🖨"
+                textSize = 20f
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams((44 * dp).toInt(), (44 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 11f * dp
+                    setColor(Color.parseColor(ACCENT_AMBER))
+                }
+            }
+            topSummaryRow.addView(titleBlock, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            topSummaryRow.addView(printerBadge)
+            currentSummaryCard.addView(topSummaryRow)
+
+            val metricsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, (14 * dp).toInt(), 0, (4 * dp).toInt())
+            }
+            val metricsItems = listOf(
+                "×${st.qualityScale}" to "جودة",
+                "${st.printWidthPx}" to "عرض",
+                "${st.fontSizePt}" to "خط",
+                "${st.copiesCount}" to "نسخ",
+                "${st.templateNumber}" to "نموذج"
+            )
+            metricsItems.forEachIndexed { i, (valStr, lblStr) ->
+                if (i > 0) {
+                    val divider = View(activity).apply {
+                        setBackgroundColor(Color.parseColor("#2A356E"))
+                    }
+                    metricsRow.addView(
+                        divider,
+                        LinearLayout.LayoutParams((1 * dp).toInt(), (28 * dp).toInt()).apply {
+                            marginStart = (4 * dp).toInt()
+                            marginEnd = (4 * dp).toInt()
+                        }
+                    )
+                }
+                val cell = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                }
+                val tvV = TextView(activity).apply {
+                    text = valStr
+                    textSize = 15f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(
+                        when (i) {
+                            0 -> Color.parseColor(ACCENT_AMBER)
+                            1 -> Color.parseColor("#38BDF8")
+                            2 -> Color.parseColor("#2DD4BF")
+                            3 -> Color.parseColor("#A78BFA")
+                            else -> Color.parseColor("#34D399")
+                        }
+                    )
+                }
+                val tvL = TextView(activity).apply {
+                    text = lblStr
+                    textSize = 11.5f
+                    setTextColor(Color.parseColor(TEXT_MUTED))
+                }
+                cell.addView(tvV)
+                cell.addView(tvL)
+                metricsRow.addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            currentSummaryCard.addView(metricsRow)
+            mainCol.addView(currentSummaryCard)
+            addSpacer(mainCol, gap)
+
+            // 2. بطاقة درجة الوضوح
+            val qualityCard = createCardContainer(activity, dp)
+            qualityCard.addView(
+                createSectionHeaderRow(
+                    activity = activity,
+                    dp = dp,
+                    badgeText = "×${st.qualityScale}",
+                    badgeColorHex = ACCENT_AMBER,
+                    badgeTextColor = Color.parseColor("#080A18"),
+                    title = "درجة الوضوح",
+                    subtitle = "جيدة",
+                    iconText = "HQ",
+                    iconBgHex = "#242A48",
+                    iconTextColorHex = ACCENT_AMBER
+                )
+            )
+            val qualityValues = listOf(1.4f, 1.3f, 1.2f, 1.1f, 1.0f)
+            qualityCard.addView(
+                createPillRow(
+                    activity = activity,
+                    dp = dp,
+                    labels = qualityValues.map { "$it" },
+                    isSelectedIndex = { idx -> kotlin.math.abs(qualityValues[idx] - st.qualityScale) < 0.01f },
+                    activeColorHex = ACCENT_AMBER,
+                    activeTextColor = Color.parseColor("#080A18"),
+                    onSelectIndex = { idx ->
+                        saveState(st.copy(qualityScale = qualityValues[idx]))
+                        rebuildUi()
+                    }
+                )
+            )
+            mainCol.addView(qualityCard)
+            addSpacer(mainCol, gap)
+
+            // 3. بطاقة عرض الطباعة
+            val widthCard = createCardContainer(activity, dp)
+            widthCard.addView(
+                createSectionHeaderRow(
+                    activity = activity,
+                    dp = dp,
+                    badgeText = "${st.printWidthPx}px",
+                    badgeColorHex = "#38BDF8",
+                    badgeTextColor = Color.parseColor("#080A18"),
+                    title = "عرض الطباعة",
+                    subtitle = "80mm - مضغوط",
+                    iconText = "📏",
+                    iconBgHex = "#172B4D",
+                    iconTextColorHex = "#38BDF8"
+                )
+            )
+            val widthValues = listOf(470, 480, 490, 500, 575)
+            widthCard.addView(
+                createPillRow(
+                    activity = activity,
+                    dp = dp,
+                    labels = widthValues.map { "$it" },
+                    isSelectedIndex = { idx -> widthValues[idx] == st.printWidthPx },
+                    activeColorHex = "#38BDF8",
+                    activeTextColor = Color.parseColor("#080A18"),
+                    onSelectIndex = { idx ->
+                        saveState(st.copy(printWidthPx = widthValues[idx]))
+                        rebuildUi()
+                    }
+                )
+            )
+            mainCol.addView(widthCard)
+            addSpacer(mainCol, gap)
+
+            // 4. بطاقة حجم الخط مع المعاينة المباشرة
+            val fontCard = createCardContainer(activity, dp)
+            fontCard.addView(
+                createSectionHeaderRow(
+                    activity = activity,
+                    dp = dp,
+                    badgeText = "${st.fontSizePt}pt",
+                    badgeColorHex = ACCENT_CYAN,
+                    badgeTextColor = Color.parseColor("#080A18"),
+                    title = "حجم الخط",
+                    subtitle = "عادي",
+                    iconText = "TT",
+                    iconBgHex = "#12323D",
+                    iconTextColorHex = "#2DD4BF"
+                )
+            )
+            val previewBox = TextView(activity).apply {
+                text = "معاينة: الفاتورة - ١٢٣٤"
+                textSize = st.fontSizePt.toFloat().coerceIn(11f, 20f)
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(Color.parseColor("#0E132B"))
+                    setStroke((1 * dp).toInt(), Color.parseColor("#252F5E"))
+                }
+            }
+            fontCard.addView(
+                previewBox,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = (10 * dp).toInt()
+                    bottomMargin = (10 * dp).toInt()
+                }
+            )
+            val fontValues = listOf(14, 13, 12, 11, 10)
+            fontCard.addView(
+                createPillRow(
+                    activity = activity,
+                    dp = dp,
+                    labels = fontValues.map { "$it" },
+                    isSelectedIndex = { idx -> fontValues[idx] == st.fontSizePt },
+                    activeColorHex = ACCENT_CYAN,
+                    activeTextColor = Color.parseColor("#080A18"),
+                    onSelectIndex = { idx ->
+                        saveState(st.copy(fontSizePt = fontValues[idx]))
+                        rebuildUi()
+                    }
+                )
+            )
+            mainCol.addView(fontCard)
+            addSpacer(mainCol, gap)
+
+            // 5. بطاقة عدد نسخ الطباعة
+            val copiesCard = createCardContainer(activity, dp)
+            copiesCard.addView(
+                createSectionHeaderRow(
+                    activity = activity,
+                    dp = dp,
+                    badgeText = "${st.copiesCount} نسخة",
+                    badgeColorHex = ACCENT_PURPLE,
+                    badgeTextColor = Color.WHITE,
+                    title = "عدد نسخ الطباعة",
+                    subtitle = "كم نسخة تُطبع في المرة الواحدة",
+                    iconText = "📑",
+                    iconBgHex = "#251B47",
+                    iconTextColorHex = "#A78BFA"
+                )
+            )
+            val copyValues = listOf(4, 3, 2, 1)
+            copiesCard.addView(
+                createPillRow(
+                    activity = activity,
+                    dp = dp,
+                    labels = copyValues.map { if (it == st.copiesCount) "$it ✓" else "$it" },
+                    isSelectedIndex = { idx -> copyValues[idx] == st.copiesCount },
+                    activeColorHex = ACCENT_PURPLE,
+                    activeTextColor = Color.WHITE,
+                    onSelectIndex = { idx ->
+                        saveState(st.copy(copiesCount = copyValues[idx]))
+                        rebuildUi()
+                    }
+                )
+            )
+            mainCol.addView(copiesCard)
+            addSpacer(mainCol, gap)
+
+            // 6. بطاقة نموذج الطباعة (3 نماذج)
+            val templateCard = createCardContainer(activity, dp)
+            templateCard.addView(
+                createSectionHeaderRow(
+                    activity = activity,
+                    dp = dp,
+                    badgeText = "نموذج ${st.templateNumber}",
+                    badgeColorHex = ACCENT_GREEN,
+                    badgeTextColor = Color.WHITE,
+                    title = "نموذج الطباعة",
+                    subtitle = when (st.templateNumber) {
+                        1 -> "النموذج العادي"
+                        2 -> "النموذج الكلاسيكي"
+                        else -> "النموذج المميز"
+                    },
+                    iconText = "✂",
+                    iconBgHex = "#11362B",
+                    iconTextColorHex = "#34D399"
+                )
+            )
+
+            val templatesSpec = listOf(
+                Triple(1, "النموذج العادي #1", "التصميم الافتراضي - مناسب لمعظم الفواتير"),
+                Triple(2, "النموذج الكلاسيكي #2", "تصميم عصري بترتيب مختلف للعناصر"),
+                Triple(3, "النموذج المميز #3", "تصميم مضغوط - يوفر ورق الطباعة")
+            )
+            templatesSpec.forEach { (tplNum, tplTitle, tplDesc) ->
+                val selected = st.templateNumber == tplNum
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = 14f * dp
+                        setColor(Color.parseColor(if (selected) "#0E2924" else "#0E132B"))
+                        setStroke(
+                            (if (selected) 2f else 1f) * dp,
+                            Color.parseColor(if (selected) ACCENT_GREEN else "#252F5E")
+                        )
+                    }
+                    setOnClickListener {
+                        saveState(st.copy(templateNumber = tplNum))
+                        rebuildUi()
+                    }
+                }
+
+                val checkCircle = TextView(activity).apply {
+                    text = if (selected) "✓" else ""
+                    textSize = 14f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams((26 * dp).toInt(), (26 * dp).toInt())
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(if (selected) ACCENT_GREEN else "transparent"))
+                        setStroke((1.5f * dp).toInt(), Color.parseColor(if (selected) ACCENT_GREEN else "#334155"))
+                    }
+                }
+
+                val textCol = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+                }
+                val tvT = TextView(activity).apply {
+                    text = tplTitle
+                    textSize = 14.5f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                }
+                val tvD = TextView(activity).apply {
+                    text = tplDesc
+                    textSize = 12f
+                    setTextColor(Color.parseColor(TEXT_MUTED))
+                }
+                textCol.addView(tvT)
+                textCol.addView(tvD)
+
+                val iconBox = TextView(activity).apply {
+                    text = if (tplNum == 1) "🧾" else if (tplNum == 2) "🗂" else "🗜"
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams((38 * dp).toInt(), (38 * dp).toInt())
+                    background = GradientDrawable().apply {
+                        cornerRadius = 10f * dp
+                        setColor(Color.parseColor(if (selected) "#134E4A" else "#1A2242"))
+                    }
+                }
+
+                row.addView(checkCircle)
+                row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(iconBox)
+
+                templateCard.addView(
+                    row,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = (8 * dp).toInt()
+                    }
+                )
+            }
+            mainCol.addView(templateCard)
+            addSpacer(mainCol, gap)
+
+            // 7. زر استعادة الإعدادات الافتراضية في الأسفل
+            val btnBottomReset = Button(activity).apply {
+                text = "↺  استعادة الإعدادات الافتراضية"
+                textSize = 15f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.parseColor("#FDA4AF"))
+                minHeight = (54 * dp).toInt()
+                background = GradientDrawable().apply {
+                    cornerRadius = 14f * dp
+                    setColor(Color.parseColor("#1A132B"))
+                    setStroke((1.5f * dp).toInt(), Color.parseColor("#7F1D1D"))
+                }
+                setOnClickListener {
+                    resetToDefaultState()
+                    rebuildUi()
+                    Toast.makeText(activity, "تمت استعادة الإعدادات الافتراضية", Toast.LENGTH_SHORT).show()
+                }
+            }
+            mainCol.addView(btnBottomReset, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+
+        rebuildUi()
+
+        dialogRef = AlertDialog.Builder(activity)
+            .setView(rootScroll)
+            .setCancelable(true)
+            .create()
+        dialogRef?.show()
+    }
+
+    private fun createCardContainer(activity: Activity, dp: Float): LinearLayout {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt(), (14 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(Color.parseColor(BG_CARD))
+                setStroke((1.2f * dp).toInt(), Color.parseColor(STROKE_CARD))
+            }
+        }
+    }
+
+    private fun createSectionHeaderRow(
+        activity: Activity,
+        dp: Float,
+        badgeText: String,
+        badgeColorHex: String,
+        badgeTextColor: Int,
+        title: String,
+        subtitle: String,
+        iconText: String,
+        iconBgHex: String,
+        iconTextColorHex: String
+    ): LinearLayout {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+
+            val pillBadge = TextView(activity).apply {
+                text = badgeText
+                textSize = 13f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(badgeTextColor)
+                setPadding((12 * dp).toInt(), (6 * dp).toInt(), (12 * dp).toInt(), (6 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(Color.parseColor(badgeColorHex))
+                }
+            }
+
+            val titlesBox = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.END
+                setPadding((10 * dp).toInt(), 0, (10 * dp).toInt(), 0)
+            }
+            val tvT = TextView(activity).apply {
+                text = title
+                textSize = 15.5f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            }
+            val tvS = TextView(activity).apply {
+                text = subtitle
+                textSize = 12f
+                setTextColor(Color.parseColor(TEXT_MUTED))
+            }
+            titlesBox.addView(tvT)
+            titlesBox.addView(tvS)
+
+            val iconBox = TextView(activity).apply {
+                text = iconText
+                textSize = 14f
+                typeface = Ty

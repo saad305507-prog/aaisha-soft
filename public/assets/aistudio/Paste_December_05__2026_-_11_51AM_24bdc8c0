@@ -1,0 +1,1141 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:get/get.dart';
+import 'package:hive_flutter/hive_flutter.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// ============================================================================
+// 1. الثوابت المركزية وبروتوكول السيرفر المعتمد
+// ============================================================================
+
+const String kMasterSerial = '01044335944';
+const String kPrimaryServerProtocol =
+    'MQTT Broker + Client (EMQX / Mosquitto) + REST API / WebSockets (Node.js / FastAPI)';
+
+// ============================================================================
+// 2. النماذج (Models)
+// ============================================================================
+
+class SellerAccountModel {
+  final String id;
+  final String sellerName;
+  final String phone;
+  final String warehouseScope; // المخزن الفرعي فقط للتطبيق الفرعي
+  final bool trackEmployee;
+  final bool miniChatMedia; // نص + صور + صوت
+  final bool deviceControl; // إطفاء / تشغيل / تجميد
+  final bool voiceAlert3x; // رسالة صوتية فورية تكرر 3 مرات
+  final String deviceStatus; // active | frozen | off
+
+  const SellerAccountModel({
+    required this.id,
+    required this.sellerName,
+    this.phone = '',
+    this.warehouseScope = 'المخزن الفرعي',
+    this.trackEmployee = true,
+    this.miniChatMedia = true,
+    this.deviceControl = true,
+    this.voiceAlert3x = true,
+    this.deviceStatus = 'active',
+  });
+
+  SellerAccountModel copyWith({
+    String? sellerName,
+    String? phone,
+    String? warehouseScope,
+    bool? trackEmployee,
+    bool? miniChatMedia,
+    bool? deviceControl,
+    bool? voiceAlert3x,
+    String? deviceStatus,
+  }) {
+    return SellerAccountModel(
+      id: id,
+      sellerName: sellerName ?? this.sellerName,
+      phone: phone ?? this.phone,
+      warehouseScope: warehouseScope ?? this.warehouseScope,
+      trackEmployee: trackEmployee ?? this.trackEmployee,
+      miniChatMedia: miniChatMedia ?? this.miniChatMedia,
+      deviceControl: deviceControl ?? this.deviceControl,
+      voiceAlert3x: voiceAlert3x ?? this.voiceAlert3x,
+      deviceStatus: deviceStatus ?? this.deviceStatus,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'sellerName': sellerName,
+        'phone': phone,
+        'warehouseScope': warehouseScope,
+        'trackEmployee': trackEmployee,
+        'miniChatMedia': miniChatMedia,
+        'deviceControl': deviceControl,
+        'voiceAlert3x': voiceAlert3x,
+        'deviceStatus': deviceStatus,
+      };
+
+  factory SellerAccountModel.fromMap(Map<dynamic, dynamic> m) =>
+      SellerAccountModel(
+        id: (m['id'] ?? '').toString(),
+        sellerName: (m['sellerName'] ?? '').toString(),
+        phone: (m['phone'] ?? '').toString(),
+        warehouseScope: (m['warehouseScope'] ?? 'المخزن الفرعي').toString(),
+        trackEmployee: m['trackEmployee'] != false,
+        miniChatMedia: m['miniChatMedia'] != false,
+        deviceControl: m['deviceControl'] != false,
+        voiceAlert3x: m['voiceAlert3x'] != false,
+        deviceStatus: (m['deviceStatus'] ?? 'active').toString(),
+      );
+}
+
+class TaxedProductModel {
+  final String id;
+  final String name;
+  final List<String> barcodes;
+  final double costPrice;
+  final double sellPrice;
+  final double taxPercent;
+  final bool taxInclusive;
+  final double quantity;
+
+  const TaxedProductModel({
+    required this.id,
+    required this.name,
+    this.barcodes = const [],
+    required this.costPrice,
+    required this.sellPrice,
+    this.taxPercent = 14.0,
+    this.taxInclusive = false,
+    this.quantity = 1.0,
+  });
+
+  double get taxPerUnit {
+    if (taxPercent <= 0) return 0.0;
+    if (taxInclusive) {
+      return sellPrice - (sellPrice / (1.0 + (taxPercent / 100.0)));
+    }
+    return sellPrice * (taxPercent / 100.0);
+  }
+
+  double get netSellPrice =>
+      taxInclusive ? sellPrice : sellPrice + taxPerUnit;
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'name': name,
+        'barcodes': barcodes,
+        'costPrice': costPrice,
+        'sellPrice': sellPrice,
+        'taxPercent': taxPercent,
+        'taxInclusive': taxInclusive,
+        'quantity': quantity,
+      };
+
+  factory TaxedProductModel.fromMap(Map<dynamic, dynamic> m) {
+    final rawBc = m['barcodes'];
+    return TaxedProductModel(
+      id: (m['id'] ?? '').toString(),
+      name: (m['name'] ?? '').toString(),
+      barcodes: rawBc is List ? rawBc.map((e) => e.toString()).toList() : [],
+      costPrice: double.tryParse((m['costPrice'] ?? 0).toString()) ?? 0.0,
+      sellPrice: double.tryParse((m['sellPrice'] ?? 0).toString()) ?? 0.0,
+      taxPercent: double.tryParse((m['taxPercent'] ?? 14).toString()) ?? 14.0,
+      taxInclusive: m['taxInclusive'] == true,
+      quantity: double.tryParse((m['quantity'] ?? 1).toString()) ?? 1.0,
+    );
+  }
+}
+
+class LiveSyncLogItem {
+  final String id;
+  final String direction; // sent | received
+  final String dataScope; // مبيعات | مشتريات | أسعار | خزنة | تقارير | المخزن الفرعي
+  final String detail;
+  final DateTime at;
+  bool checked;
+
+  LiveSyncLogItem({
+    required this.id,
+    required this.direction,
+    required this.dataScope,
+    required this.detail,
+    required this.at,
+    this.checked = false,
+  });
+
+  Map<String, dynamic> toMap() => {
+        'id': id,
+        'direction': direction,
+        'dataScope': dataScope,
+        'detail': detail,
+        'at': at.toIso8601String(),
+      };
+
+  factory LiveSyncLogItem.fromMap(Map<dynamic, dynamic> m) => LiveSyncLogItem(
+        id: (m['id'] ?? '').toString(),
+        direction: (m['direction'] ?? 'sent').toString(),
+        dataScope: (m['dataScope'] ?? 'المخزن الفرعي').toString(),
+        detail: (m['detail'] ?? '').toString(),
+        at: DateTime.tryParse((m['at'] ?? '').toString()) ?? DateTime.now(),
+      );
+}
+
+// ============================================================================
+// 3. المحرك الصوتي الثابت المرتبط بالمحركات الفورية (Fixed Command Engine)
+// ============================================================================
+
+class FixedVoiceCommandBridge {
+  static String execute({
+    required String spokenCommand,
+    required String engineName,
+    required VoidCallback onNext,
+    required VoidCallback onRegisterNewItem,
+    required VoidCallback onOpenSubPage,
+    required VoidCallback onOpenWhatsApp,
+    required VoidCallback onCloseApp,
+  }) {
+    final cmd = spokenCommand.trim().toLowerCase();
+    if (cmd.isEmpty) return 'لم يتم سماع أمر صوتي';
+
+    if (cmd.contains('التالي')) {
+      onNext();
+      return '[$engineName + محرك ثابت] تنفيذ فوري: التالي';
+    }
+    if (cmd.contains('صنف جديد') || cmd.contains('تسجيل صنف')) {
+      onRegisterNewItem();
+      return '[$engineName + محرك ثابت] تنفيذ فوري: تسجيل صنف جديد';
+    }
+    if (cmd.contains('غلق التطبيق') || cmd.contains('اغلق التطبيق')) {
+      onCloseApp();
+      return '[$engineName + محرك ثابت] تنفيذ فوري: غلق التطبيق';
+    }
+    if (cmd.contains('فتح') || cmd.contains('الفرعي')) {
+      onOpenSubPage();
+      return '[$engineName + محرك ثابت] تنفيذ فوري: فتح التطبيق الفرعي';
+    }
+    if (cmd.contains('واتساب')) {
+      onOpenWhatsApp();
+      return '[$engineName + محرك ثابت] تنفيذ فوري: فتح أداة واتساب';
+    }
+    return '[$engineName + محرك ثابت] تم التقاط الأمر: "$spokenCommand"';
+  }
+}
+
+// ============================================================================
+// 4. المتحكم المركزي للمنظومة وحزمة .abk
+// ============================================================================
+
+class AaishaSuiteController extends GetxController {
+  static const String _kSellers = 'suite_sellers_v5';
+  static const String _kProducts = 'suite_products_v5';
+  static const String _kLogs = 'suite_logs_v5';
+  static const String _kAutoLinked = 'suite_sub_auto_linked_v5';
+  static const String _kBrokerUri = 'suite_broker_uri_v5';
+
+  final RxString brokerUri = 'mqtts://emqx.aaisha-soft.local:8883'.obs;
+  final RxBool subAutoLinked = false.obs;
+  final RxString voiceEngineBanner =
+      'جاهز: WebRTC/Gemini Live • Whisper/TTS • Porcupine/Vosk Offline + محرك ثابت'.obs;
+  final RxString loudRepeatedAlert = ''.obs;
+
+  final RxList<SellerAccountModel> sellers = <SellerAccountModel>[].obs;
+  final RxList<TaxedProductModel> products = <TaxedProductModel>[].obs;
+  final RxList<LiveSyncLogItem> logs = <LiveSyncLogItem>[].obs;
+
+  Box get _box => Hive.box('prefs_box');
+
+  @override
+  void onInit() {
+    super.onInit();
+    loadState();
+  }
+
+  void loadState() {
+    brokerUri.value = _box
+        .get(_kBrokerUri, defaultValue: 'mqtts://emqx.aaisha-soft.local:8883')
+        .toString();
+    subAutoLinked.value = _box.get(_kAutoLinked, defaultValue: false) == true;
+
+    final rawS = _box.get(_kSellers);
+    if (rawS is List && rawS.isNotEmpty) {
+      sellers.assignAll(
+          rawS.whereType().map((e) => SellerAccountModel.fromMap(e)));
+    } else {
+      sellers.assignAll([
+        const SellerAccountModel(
+          id: 's-1',
+          sellerName: 'بائع الفرعي #1',
+          phone: '01044335944',
+        ),
+        const SellerAccountModel(
+          id: 's-2',
+          sellerName: 'بائع الفرعي #2',
+          phone: '01030550754',
+        ),
+      ]);
+      _persist(_kSellers, sellers.map((e) => e.toMap()).toList());
+    }
+
+    final rawP = _box.get(_kProducts);
+    if (rawP is List && rawP.isNotEmpty) {
+      products.assignAll(
+          rawP.whereType().map((e) => TaxedProductModel.fromMap(e)));
+    } else {
+      products.assignAll([
+        const TaxedProductModel(
+          id: 'pr-1',
+          name: 'كريم عناية مرطب',
+          barcodes: ['62210011', '62210012'],
+          costPrice: 90.0,
+          sellPrice: 120.0,
+          taxPercent: 14.0,
+          taxInclusive: false,
+          quantity: 10.0,
+        ),
+      ]);
+      _persist(_kProducts, products.map((e) => e.toMap()).toList());
+    }
+
+    final rawL = _box.get(_kLogs);
+    logs.assignAll(
+        rawL is List ? rawL.whereType().map((e) => LiveSyncLogItem.fromMap(e)) : []);
+  }
+
+  Future<void> _persist(String key, dynamic val) async => _box.put(key, val);
+
+  Future<void> saveSeller(SellerAccountModel s) async {
+    final idx = sellers.indexWhere((x) => x.id == s.id);
+    if (idx != -1) {
+      sellers[idx] = s;
+    } else {
+      sellers.insert(0, s);
+    }
+    sellers.refresh();
+    await _persist(_kSellers, sellers.map((e) => e.toMap()).toList());
+    await pushSyncLog(
+      direction: 'sent',
+      dataScope: 'خزنة',
+      detail: 'إنشاء/تحديث صلاحيات البائع: ${s.sellerName}',
+    );
+  }
+
+  Future<void> controlSellerDevice(String sellerId, String status) async {
+    final idx = sellers.indexWhere((x) => x.id == sellerId);
+    if (idx == -1) return;
+    sellers[idx] = sellers[idx].copyWith(deviceStatus: status);
+    sellers.refresh();
+    await _persist(_kSellers, sellers.map((e) => e.toMap()).toList());
+    await pushSyncLog(
+      direction: 'sent',
+      dataScope: 'تقارير',
+      detail: 'تحكم بالجهاز ($status) للبائع ${sellers[idx].sellerName}',
+    );
+  }
+
+  /// رسالة صوتية فورية من الرئيسي إلى الفرعي تظهر جهراً وتكرر 3 مرات
+  Future<void> dispatchLoudAlertRepeated3Times(String message) async {
+    for (int count = 1; count <= 3; count++) {
+      loudRepeatedAlert.value = 'نداء صوتي فوري ($count / 3): $message';
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+    await pushSyncLog(
+      direction: 'sent',
+      dataScope: 'تقارير',
+      detail: 'رسالة صوتية فورية (مكررة 3 مرات): "$message"',
+    );
+  }
+
+  Future<void> addProduct(TaxedProductModel p) async {
+    products.insert(0, p);
+    products.refresh();
+    await _persist(_kProducts, products.map((e) => e.toMap()).toList());
+    await pushSyncLog(
+      direction: 'sent',
+      dataScope: 'أسعار',
+      detail: 'تسجيل صنف بضريبة ${p.taxPercent}%: ${p.name}',
+    );
+  }
+
+  Future<void> pushSyncLog({
+    required String direction,
+    required String dataScope,
+    required String detail,
+  }) async {
+    logs.insert(
+      0,
+      LiveSyncLogItem(
+        id: 'lg-${DateTime.now().microsecondsSinceEpoch}',
+        direction: direction,
+        dataScope: dataScope,
+        detail: detail,
+        at: DateTime.now(),
+      ),
+    );
+    logs.refresh();
+    await _persist(_kLogs, logs.map((e) => e.toMap()).toList());
+  }
+
+  /// إنشاء ملف .abk كامل للنسخة الفرعية وإرساله من الشاشة الرئيسية
+  Future<File> createAndShareSubAbkFile() async {
+    final payload = {
+      'packageType': 'aaisha-soft-sub-abk',
+      'createdAt': DateTime.now().toIso8601String(),
+      'activationSerial': kMasterSerial,
+      'serverProtocol': kPrimaryServerProtocol,
+      'brokerUri': brokerUri.value,
+      'subAllowedSystems': const [
+        'مبيعات',
+        'مشتريات',
+        'أسعار',
+        'خزنة',
+        'تقارير',
+        'المخزن الفرعي فقط',
+      ],
+      'sellers': sellers.map((e) => e.toMap()).toList(),
+      'products': products.map((e) => e.toMap()).toList(),
+    };
+
+    final dir = await getApplicationDocumentsDirectory();
+    final file = File(
+        '${dir.path}/aaisha_sub_install_${DateTime.now().millisecondsSinceEpoch}.abk');
+    await file.writeAsString(
+      const JsonEncoder.withIndent('  ').convert(payload),
+      flush: true,
+    );
+
+    await pushSyncLog(
+      direction: 'sent',
+      dataScope: 'المخزن الفرعي',
+      detail: 'تصدير ملف النسخة الفرعية ${file.path.split('/').last}',
+    );
+
+    await Share.shareXFiles(
+      [XFile(file.path)],
+      text:
+          'ملف تطبيق الموظف aaisha-soft (.abk) — السريل: $kMasterSerial',
+    );
+    return file;
+  }
+
+  Future<bool> linkSubAutomatically(String enteredSerial) async {
+    if (enteredSerial.trim() != kMasterSerial) return false;
+    subAutoLinked.value = true;
+    await _persist(_kAutoLinked, true);
+    await pushSyncLog(
+      direction: 'received',
+      dataScope: 'المخزن الفرعي',
+      detail: 'ربط تلقائي ناجح بالسريل $kMasterSerial عبر ${brokerUri.value}',
+    );
+    return true;
+  }
+}
+
+// ============================================================================
+// 5. الشاشة الرئيسية (تحتوي على زر إرسال ملف .abk للموظفين في الواجهة)
+// ============================================================================
+
+class AaishaMainDashboardScreen extends StatefulWidget {
+  const AaishaMainDashboardScreen({super.key});
+
+  @override
+  State<AaishaMainDashboardScreen> createState() =>
+      _AaishaMainDashboardScreenState();
+}
+
+class _AaishaMainDashboardScreenState extends State<AaishaMainDashboardScreen> {
+  final AaishaSuiteController _c = Get.find<AaishaSuiteController>();
+  final TextEditingController _cmdCtrl =
+      TextEditingController(text: 'تسجيل صنف جديد');
+  String _engine = 'WebRTC + Gemini Live Audio';
+
+  void _triggerVoice() {
+    final msg = FixedVoiceCommandBridge.execute(
+      spokenCommand: _cmdCtrl.text,
+      engineName: _engine,
+      onNext: () => Get.snackbar('الأمر الصوتي', 'تم تنفيذ: التالي'),
+      onRegisterNewItem: () => Get.toNamed('/new_tax_item'),
+      onOpenSubPage: () => Get.toNamed('/sub_page'),
+      onOpenWhatsApp: () => Get.toNamed('/whatsapp_tool'),
+      onCloseApp: () => SystemNavigator.pop(),
+    );
+    setState(() => _c.voiceEngineBanner.value = msg);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        backgroundColor: const Color(0xFFF3F6FB),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0F294A),
+          foregroundColor: Colors.white,
+          title: const Text('aaisha-soft • الشاشة الرئيسية'),
+          actions: [
+            IconButton(
+              icon: const Icon(Icons.phonelink_setup),
+              tooltip: 'صفحة التطبيق الفرعي',
+              onPressed: () => Get.toNamed('/sub_page'),
+            ),
+            IconButton(
+              icon: const Icon(Icons.manage_accounts),
+              tooltip: 'الحسابات والصلاحيات',
+              onPressed: () => Get.toNamed('/accounts'),
+            ),
+          ],
+        ),
+        body: Obx(() => SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // زر بارز في واجهة الشاشة الرئيسية لإرسال ملف .abk للموظفين
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                          colors: [Color(0xFF1D4ED8), Color(0xFF0F294A)]),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const Text(
+                          'توزيع نسخة الموظف بربط تلقائي بالسريل (01044335944)',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 15),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          kPrimaryServerProtocol,
+                          style: TextStyle(color: Colors.white70, fontSize: 11),
+                        ),
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 50,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFD9A62E),
+                              foregroundColor: Colors.white,
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14)),
+                            ),
+                            icon: const Icon(Icons.send_and_archive_rounded),
+                            label: const Text(
+                              'إنشاء وإرسال ملف تطبيق الموظف (.abk)',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w900, fontSize: 15),
+                            ),
+                            onPressed: () async {
+                              final f = await _c.createAndShareSubAbkFile();
+                              Get.snackbar(
+                                  'تم التصدير', f.path.split('/').last);
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _navChip('صفحة التطبيق الفرعي', '/sub_page'),
+                      _navChip('الحسابات والبائعين', '/accounts'),
+                      _navChip('صنف جديد + ضريبة', '/new_tax_item'),
+                      _navChip('واتساب جماعي/فردي', '/whatsapp_tool'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  // النظام الصوتي المرتبط بالمحرك الثابت
+                  Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Text(
+                            'النظام الصوتي الفوري + المحرك الثابت',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 8),
+                          DropdownButtonFormField<String>(
+                            value: _engine,
+                            decoration: const InputDecoration(
+                                labelText: 'محرك الصوت',
+                                isDense: true,
+                                border: OutlineInputBorder()),
+                            items: const [
+                              DropdownMenuItem(
+                                  value: 'WebRTC + Gemini Live Audio',
+                                  child: Text('WebRTC + Gemini Live Audio')),
+                              DropdownMenuItem(
+                                  value: 'SpeechRecognizer / Whisper + TTS',
+                                  child: Text('SpeechRecognizer / Whisper + TTS')),
+                              DropdownMenuItem(
+                                  value: 'Porcupine / Vosk (Offline)',
+                                  child: Text('Porcupine / Vosk (Offline)')),
+                            ],
+                            onChanged: (v) {
+                              if (v != null) setState(() => _engine = v);
+                            },
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: _cmdCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'أمر صوتي (التالي / صنف جديد / غلق التطبيق)',
+                                    isDense: true,
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              ElevatedButton(
+                                onPressed: _triggerVoice,
+                                child: const Text('تنفيذ'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            _c.voiceEngineBanner.value,
+                            style: const TextStyle(
+                                color: Color(0xFF1D4ED8),
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            )),
+      ),
+    );
+  }
+
+  Widget _navChip(String title, String route) {
+    return ElevatedButton(
+      onPressed: () => Get.toNamed(route),
+      child: Text(title),
+    );
+  }
+}
+
+// ============================================================================
+// 6. صفحة التطبيق الفرعي + الربط التلقائي بالسريل + إرسال/استقبال فردي/جماعي
+// + تواصل صوتي لاسلكي + رسالة صوتية فورية تكرر 3 مرات
+// ============================================================================
+
+class AaishaSubAppPage extends StatefulWidget {
+  const AaishaSubAppPage({super.key});
+
+  @override
+  State<AaishaSubAppPage> createState() => _AaishaSubAppPageState();
+}
+
+class _AaishaSubAppPageState extends State<AaishaSubAppPage> {
+  final AaishaSuiteController _c = Get.find<AaishaSuiteController>();
+  final TextEditingController _serialCtrl =
+      TextEditingController(text: kMasterSerial);
+  final TextEditingController _alertTextCtrl =
+      TextEditingController(text: 'تنبيه فوري من الإدارة للفرعي');
+
+  bool _bulk = true; // فردي أو جماعي
+  String _scope = 'المخزن الفرعي';
+  bool _wirelessMic = false;
+
+  final List<String> _scopes = const [
+    'مبيعات',
+    'مشتريات',
+    'أسعار',
+    'خزنة',
+    'تقارير',
+    'المخزن الفرعي',
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF1E3A8A),
+          foregroundColor: Colors.white,
+          title: const Text('صفحة التطبيق الفرعي والربط التلقائي'),
+        ),
+        body: Obx(() => SingleChildScrollView(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: _serialCtrl,
+                    keyboardType: TextInputType.number,
+                    maxLength: 11,
+                    decoration: const InputDecoration(
+                        labelText: 'سريل التفعيل الرئيسي (01044335944)',
+                        border: OutlineInputBorder()),
+                  ),
+                  ElevatedButton(
+                    onPressed: () async {
+                      final ok = await _c.linkSubAutomatically(_serialCtrl.text);
+                      Get.snackbar(
+                        ok ? 'تم الربط تلقائياً' : 'سريل غير صحيح',
+                        ok
+                            ? 'تم ربط الفرعي والمحركات (المخزن الفرعي فقط)'
+                            : 'أدخل السريل 01044335944',
+                      );
+                    },
+                    child: const Text('ربط تلقائي بالسريل'),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text('اختيار النطاق:',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                      ChoiceChip(
+                        label: Text(_bulk ? 'جماعي' : 'فردي'),
+                        selected: _bulk,
+                        onSelected: (v) => setState(() => _bulk = v),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    children: _scopes
+                        .map((s) => ChoiceChip(
+                              label: Text(s),
+                              selected: _scope == s,
+                              onSelected: (_) => setState(() => _scope = s),
+                            ))
+                        .toList(),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.upload),
+                          label: Text('إرسال (${_bulk ? 'جماعي' : 'فردي'})'),
+                          onPressed: () => _c.pushSyncLog(
+                            direction: 'sent',
+                            dataScope: _scope,
+                            detail:
+                                'إرسال ${_bulk ? 'جماعي' : 'فردي'} - $_scope',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          icon: const Icon(Icons.download),
+                          label: Text('استقبال (${_bulk ? 'جماعي' : 'فردي'})'),
+                          onPressed: () => _c.pushSyncLog(
+                            direction: 'received',
+                            dataScope: _scope,
+                            detail:
+                                'استقبال ${_bulk ? 'جماعي' : 'فردي'} - $_scope',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Divider(),
+                  TextField(
+                    controller: _alertTextCtrl,
+                    decoration: const InputDecoration(
+                        labelText: 'رسالة صوتية فورية / لاسلكية',
+                        border: OutlineInputBorder()),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          icon: Icon(
+                              _wirelessMic ? Icons.mic : Icons.mic_none),
+                          label: Text(_wirelessMic
+                              ? 'إيقاف اللاسلكي'
+                              : 'تواصل لاسلكي'),
+                          onPressed: () =>
+                              setState(() => _wirelessMic = !_wirelessMic),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFD9A62E),
+                              foregroundColor: Colors.white),
+                          icon: const Icon(Icons.volume_up),
+                          label: const Text('صوت فوري (×3)'),
+                          onPressed: () => _c
+                              .dispatchLoudAlertRepeated3Times(_alertTextCtrl.text),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (_c.loudRepeatedAlert.value.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        _c.loudRepeatedAlert.value,
+                        style: const TextStyle(
+                            color: Colors.red, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  ..._c.logs.map((item) => CheckboxListTile(
+                        value: item.checked,
+                        onChanged: (v) {
+                          item.checked = v ?? false;
+                          _c.logs.refresh();
+                        },
+                        title: Text(
+                            '[${item.direction == 'sent' ? 'مرسل' : 'مستقبل'} • ${item.dataScope}] ${item.detail}'),
+                      )),
+                ],
+              ),
+            )),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 7. الحسابات والصلاحيات وأسماء البائعين + صنف جديد بالضريبة + واتساب
+// ============================================================================
+
+class AaishaAccountsScreen extends StatefulWidget {
+  const AaishaAccountsScreen({super.key});
+
+  @override
+  State<AaishaAccountsScreen> createState() => _AaishaAccountsScreenState();
+}
+
+class _AaishaAccountsScreenState extends State<AaishaAccountsScreen> {
+  final AaishaSuiteController _c = Get.find<AaishaSuiteController>();
+  final TextEditingController _nameCtrl = TextEditingController();
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('الحسابات والصلاحيات وأسماء البائعين')),
+        body: Obx(() => ListView(
+              padding: const EdgeInsets.all(14),
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _nameCtrl,
+                        decoration: const InputDecoration(
+                            labelText: 'اسم البائع الجديد',
+                            border: OutlineInputBorder()),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () async {
+                        if (_nameCtrl.text.trim().isEmpty) return;
+                        await _c.saveSeller(
+                          SellerAccountModel(
+                            id: 's-${DateTime.now().millisecondsSinceEpoch}',
+                            sellerName: _nameCtrl.text.trim(),
+                          ),
+                        );
+                        _nameCtrl.clear();
+                      },
+                      child: const Text('إنشاء'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ..._c.sellers.map((s) => Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(10),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${s.sellerName} • الحالة: ${s.deviceStatus}',
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.bold)),
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                FilterChip(
+                                  label: const Text('تتبع'),
+                                  selected: s.trackEmployee,
+                                  onSelected: (v) => _c.saveSeller(
+                                      s.copyWith(trackEmployee: v)),
+                                ),
+                                FilterChip(
+                                  label: const Text('شات (نص/صور/صوت)'),
+                                  selected: s.miniChatMedia,
+                                  onSelected: (v) => _c.saveSeller(
+                                      s.copyWith(miniChatMedia: v)),
+                                ),
+                                FilterChip(
+                                  label: const Text('تحكم الجهاز'),
+                                  selected: s.deviceControl,
+                                  onSelected: (v) => _c.saveSeller(
+                                      s.copyWith(deviceControl: v)),
+                                ),
+                                FilterChip(
+                                  label: const Text('صوت ×3'),
+                                  selected: s.voiceAlert3x,
+                                  onSelected: (v) => _c.saveSeller(
+                                      s.copyWith(voiceAlert3x: v)),
+                                ),
+                              ],
+                            ),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                              children: [
+                                TextButton(
+                                    onPressed: () => _c.controlSellerDevice(
+                                        s.id, 'active'),
+                                    child: const Text('تشغيل')),
+                                TextButton(
+                                    onPressed: () => _c.controlSellerDevice(
+                                        s.id, 'frozen'),
+                                    child: const Text('تجميد')),
+                                TextButton(
+                                    onPressed: () =>
+                                        _c.controlSellerDevice(s.id, 'off'),
+                                    child: const Text('إطفاء',
+                                        style: TextStyle(color: Colors.red))),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    )),
+              ],
+            )),
+      ),
+    );
+  }
+}
+
+class AaishaNewTaxItemScreen extends StatefulWidget {
+  const AaishaNewTaxItemScreen({super.key});
+
+  @override
+  State<AaishaNewTaxItemScreen> createState() => _AaishaNewTaxItemScreenState();
+}
+
+class _AaishaNewTaxItemScreenState extends State<AaishaNewTaxItemScreen> {
+  final AaishaSuiteController _c = Get.find<AaishaSuiteController>();
+  final _nameCtrl = TextEditingController();
+  final _costCtrl = TextEditingController(text: '50');
+  final _sellCtrl = TextEditingController(text: '80');
+  final _taxCtrl = TextEditingController(text: '14');
+  bool _inclusive = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('إنشاء صنف جديد (خانات الضريبة)')),
+        body: ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            TextField(
+                controller: _nameCtrl,
+                decoration: const InputDecoration(labelText: 'اسم الصنف')),
+            TextField(
+                controller: _costCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'سعر التكلفة')),
+            TextField(
+                controller: _sellCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'سعر البيع')),
+            TextField(
+                controller: _taxCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(labelText: 'نسبة الضريبة %')),
+            SwitchListTile(
+              value: _inclusive,
+              title: const Text('شامل الضريبة'),
+              onChanged: (v) => setState(() => _inclusive = v),
+            ),
+            const SizedBox(height: 12),
+            ElevatedButton(
+              onPressed: () async {
+                if (_nameCtrl.text.trim().isEmpty) return;
+                await _c.addProduct(
+                  TaxedProductModel(
+                    id: 'pr-${DateTime.now().millisecondsSinceEpoch}',
+                    name: _nameCtrl.text.trim(),
+                    costPrice: double.tryParse(_costCtrl.text) ?? 0,
+                    sellPrice: double.tryParse(_sellCtrl.text) ?? 0,
+                    taxPercent: double.tryParse(_taxCtrl.text) ?? 0,
+                    taxInclusive: _inclusive,
+                  ),
+                );
+                Get.back();
+              },
+              child: const Text('حفظ الصنف بالضريبة'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class AaishaWhatsAppToolScreen extends StatefulWidget {
+  const AaishaWhatsAppToolScreen({super.key});
+
+  @override
+  State<AaishaWhatsAppToolScreen> createState() => _AaishaWhatsAppToolScreenState();
+}
+
+class _AaishaWhatsAppToolScreenState extends State<AaishaWhatsAppToolScreen> {
+  final _senderCtrl = TextEditingController(text: 'عائشة ستور');
+  final _msgCtrl = TextEditingController();
+  String _group = 'العملاء';
+  bool _bulk = true;
+  String? _imagePath;
+
+  @override
+  Widget build(BuildContext context) {
+    return Directionality(
+      textDirection: TextDirection.rtl,
+      child: Scaffold(
+        appBar: AppBar(title: const Text('إرسال واتساب (مجمع / فردي)')),
+        body: ListView(
+          padding: const EdgeInsets.all(14),
+          children: [
+            Row(
+              children: ['العملاء', 'الموردين', 'الموظفين']
+                  .map((g) => Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
+                          child: ChoiceChip(
+                            label: Text(g),
+                            selected: _group == g,
+                            onSelected: (_) => setState(() => _group = g),
+                          ),
+                        ),
+                      ))
+                  .toList(),
+            ),
+            SwitchListTile(
+              value: _bulk,
+              title: Text(_bulk ? 'إرسال جماعي' : 'إرسال فردي'),
+              onChanged: (v) => setState(() => _bulk = v),
+            ),
+            TextField(
+                controller: _senderCtrl,
+                decoration: const InputDecoration(labelText: 'اسم الراسل')),
+            TextField(
+                controller: _msgCtrl,
+                decoration: const InputDecoration(labelText: 'الرسالة')),
+            Row(
+              children: [
+                TextButton.icon(
+                  icon: const Icon(Icons.camera_alt),
+                  label: const Text('كاميرا'),
+                  onPressed: () async {
+                    final f = await ImagePicker()
+                        .pickImage(source: ImageSource.camera);
+                    if (f != null) setState(() => _imagePath = f.path);
+                  },
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.photo),
+                  label: const Text('من الهاتف'),
+                  onPressed: () async {
+                    final f = await ImagePicker()
+                        .pickImage(source: ImageSource.gallery);
+                    if (f != null) setState(() => _imagePath = f.path);
+                  },
+                ),
+              ],
+            ),
+            if (_imagePath != null) Text('صورة مرفقة: $_imagePath'),
+            const SizedBox(height: 10),
+            ElevatedButton.icon(
+              icon: const Icon(Icons.send),
+              label: const Text('إرسال واتساب'),
+              onPressed: () async {
+                final text =
+                    'الراسل: ${_senderCtrl.text}\n${_msgCtrl.text}${_imagePath != null ? '\n[صورة مرفقة]' : ''}';
+                await launchUrl(
+                  Uri.parse(
+                      'https://wa.me/$kMasterSerial?text=${Uri.encodeComponent(text)}'),
+                  mode: LaunchMode.externalApplication,
+                );
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ============================================================================
+// 8. نقطة التشغيل الرئيسية (main)
+// ============================================================================
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('ar_AE', null);
+  await Hive.initFlutter();
+  await Hive.openBox('prefs_box');
+  Get.put(AaishaSuiteController(), permanent: true);
+  runApp(const AaishaSuiteApp());
+}
+
+class AaishaSuiteApp extends StatelessWidget {
+  const AaishaSuiteApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GetMaterialApp(
+      title: 'aaisha-soft',
+      debugShowCheckedModeBanner: false,
+      textDirection: TextDirection.rtl,
+      theme: ThemeData(useMaterial3: true),
+      initialRoute: '/dashboard',
+      getPages: [
+        GetPage(
+            name: '/dashboard', page: () => const AaishaMainDashboardScreen()),
+        GetPage(name: '/sub_page', page: () => const AaishaSubAppPage()),
+        GetPage(name: '/accounts', page: () => const AaishaAccountsScreen()),
+        GetPage(
+            name: '/new_tax_item', page: () => const AaishaNewTaxItemScreen()),
+        GetPage(
+            name: '/whatsapp_tool',
+            page: () => const AaishaWhatsAppToolScreen()),
+      ],
+    );
+  }
+}

@@ -1,0 +1,818 @@
+package com.aishastore.pos.v126
+
+import android.app.Activity
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import java.util.Locale
+
+data class ItemSelectionSpec(
+    val itemId: String,
+    val itemName: String,
+    val retailPrice: Double,
+    val wholesalePrice: Double,
+    val halfWholesalePrice: Double,
+    val costPrice: Double,
+    val avgCostPrice: Double,
+    val availableQty: Double,
+    val lastSalePrice: Double = 0.0,
+    val lastSaleDate: String = "",
+    val lastInvoiceCode: String = "",
+    val debtAmount: Double = 0.0,
+    val debtLimit: Double = 0.0,
+    val initialQty: Double = 1.0
+)
+
+data class SelectedInvoiceItemResult(
+    val itemId: String,
+    val itemName: String,
+    val priceTierLabel: String,
+    val unitPrice: Double,
+    val quantity: Double,
+    val discountAmount: Double,
+    val discountPercent: Double,
+    val subtotalBeforeDiscount: Double,
+    val netTotal: Double,
+    val unitProfit: Double,
+    val totalProfit: Double,
+    val remainingStock: Double
+)
+
+class AishaItemSelectionModalEngine(private val context: Context) {
+
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("aisha_soft_v12_6_item_selection_modal", Context.MODE_PRIVATE)
+    private val defaultsEngine = AishaConfigurableSystemDefaultsEngine(appCtx)
+
+    private companion object {
+        const val KEY_HIDE_PRICES = "item_modal_hide_prices_flag"
+        const val KEY_EXPAND_DETAILS = "item_modal_expand_more_details_flag"
+
+        const val NAVY_DARK = "#243B64"
+        const val BG_SCREEN_DIM = "#1E293B"
+        const val BG_CARD = "#FFFFFF"
+        const val BG_SOFT_BLUE = "#F0F7FF"
+        const val BG_SOFT_GRAY = "#F1F5F9"
+        const val BORDER_LIGHT = "#E2E8F0"
+        const val GREEN_MAIN = "#22C55E"
+        const val AMBER_COST = "#F59E0B"
+        const val RED_CANCEL = "#EF4444"
+        const val TEXT_DARK = "#0F172A"
+        const val TEXT_MUTED = "#64748B"
+    }
+
+    private enum class PriceTier(val code: String, val labelAr: String) {
+        RETAIL("RETAIL", "القطاعي"),
+        WHOLESALE("WHOLESALE", "الجملة"),
+        HALF_WHOLESALE("HALF_WHOLESALE", "ج. الجملة"),
+        COST("COST", "التكلفة")
+    }
+
+    private fun fmtNum(v: Double): String {
+        return String.format(Locale.US, "%.1f", v)
+    }
+
+    private fun fmtIntOrOneDec(v: Double): String {
+        val rounded = kotlin.math.round(v)
+        return if (kotlin.math.abs(v - rounded) < 0.001) rounded.toInt().toString() else fmtNum(v)
+    }
+
+    fun openItemSelectionDialog(
+        activity: Activity,
+        spec: ItemSelectionSpec,
+        onAddedToInvoice: (SelectedInvoiceItemResult) -> Unit
+    ) {
+        val dp = activity.resources.displayMetrics.density
+        var dialogRef: AlertDialog? = null
+
+        var activeTier = PriceTier.RETAIL
+        var currentPrice = if (spec.retailPrice > 0.0) spec.retailPrice else spec.costPrice
+        var currentQty = if (spec.initialQty > 0.0) spec.initialQty else 1.0
+        var discountAmt = 0.0
+        var discountPct = 0.0
+        var pricesHidden = prefs.getBoolean(KEY_HIDE_PRICES, false)
+        var detailsExpanded = prefs.getBoolean(KEY_EXPAND_DETAILS, true)
+        var updatingFields = false
+
+        val outerLayout = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setBackgroundColor(Color.parseColor("#EEF2F6"))
+        }
+
+        // 1. الهيدر العلوي الداكن (اسم الصنف + إخفاء الأسعار + i + X)
+        val headerBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(NAVY_DARK))
+                cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, 20f * dp, 20f * dp, 20f * dp, 20f * dp)
+            }
+        }
+
+        val headerTopRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val btnInfo = TextView(activity).apply {
+            text = "i"
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#3B527A"))
+            }
+            setOnClickListener {
+                Toast.makeText(
+                    activity,
+                    "الصنف: ${spec.itemName} | المتوفر: ${fmtIntOrOneDec(spec.availableQty)}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+
+        val tvItemTitle = TextView(activity).apply {
+            text = spec.itemName
+            textSize = 19f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = null
+        }
+
+        val btnCloseTop = TextView(activity).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams((36 * dp).toInt(), (36 * dp).toInt())
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#3B527A"))
+            }
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+
+        headerTopRow.addView(btnInfo)
+        headerTopRow.addView(tvItemTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        headerTopRow.addView(btnCloseTop)
+
+        val btnTogglePrices = TextView(activity).apply {
+            text = if (pricesHidden) "⌄ إظهار الأسعار" else "⌃ إخفاء الأسعار"
+            textSize = 12.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            gravity = Gravity.CENTER
+            setPadding(0, (6 * dp).toInt(), 0, 0)
+        }
+
+        headerBox.addView(headerTopRow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        headerBox.addView(btnTogglePrices, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        outerLayout.addView(headerBox)
+
+        // منطقة التمرير للمحتوى
+        val scroll = ScrollView(activity).apply {
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+        }
+        val bodyCol = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(bodyCol)
+        outerLayout.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // 2. كارت «اختر السعر» (القطاعي / الجملة / ج. الجملة / التكلفة)
+        val priceChooserCard = createWhiteCard(activity, dp)
+        val priceChooserTitle = TextView(activity).apply {
+            text = "اختر السعر"
+            textSize = 14f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+            gravity = Gravity.START
+        }
+        priceChooserCard.addView(priceChooserTitle)
+
+        val priceBoxesRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (10 * dp).toInt(), 0, 0)
+        }
+
+        val tierPricesMap = mapOf(
+            PriceTier.RETAIL to spec.retailPrice,
+            PriceTier.WHOLESALE to spec.wholesalePrice,
+            PriceTier.HALF_WHOLESALE to spec.halfWholesalePrice,
+            PriceTier.COST to spec.costPrice
+        )
+        val tierButtonViews = mutableMapOf<PriceTier, Pair<LinearLayout, TextView>>()
+
+        val orderedTiers = listOf(PriceTier.RETAIL, PriceTier.WHOLESALE, PriceTier.HALF_WHOLESALE, PriceTier.COST)
+        orderedTiers.forEachIndexed { idx, tier ->
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding((6 * dp).toInt(), (10 * dp).toInt(), (6 * dp).toInt(), (10 * dp).toInt())
+            }
+            val tvLabel = TextView(activity).apply {
+                text = tier.labelAr
+                textSize = 12f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+            }
+            val tvVal = TextView(activity).apply {
+                text = fmtNum(tierPricesMap[tier] ?: 0.0)
+                textSize = 15f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setPadding(0, (4 * dp).toInt(), 0, 0)
+            }
+            box.addView(tvLabel)
+            box.addView(tvVal)
+            tierButtonViews[tier] = box to tvVal
+
+            box.setOnClickListener {
+                activeTier = tier
+                currentPrice = tierPricesMap[tier] ?: 0.0
+                updatingFields = true
+                // إعادة ضبط الخصم عند تغيير الفئة السعرية أو الحفاظ عليه
+                updatingFields = false
+            }
+
+            priceBoxesRow.addView(
+                box,
+                LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (idx > 0) marginStart = (6 * dp).toInt()
+                }
+            )
+        }
+        priceChooserCard.addView(priceBoxesRow)
+        bodyCol.addView(priceChooserCard)
+        addGap(bodyCol, (10 * dp).toInt())
+
+        // 3. كارت «الكمية» و«السعر»
+        val qtyPriceCard = createWhiteCard(activity, dp).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(Color.parseColor(BG_SOFT_BLUE))
+                setStroke((1 * dp).toInt(), Color.parseColor("#DBEAFE"))
+            }
+        }
+        val qpRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val qtyCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val tvQtyLbl = TextView(activity).apply {
+            text = "🛒 الكمية"
+            textSize = 13f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+        }
+        val etQty = EditText(activity).apply {
+            setText(fmtIntOrOneDec(currentQty))
+            textSize = 17f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            minHeight = (50 * dp).toInt()
+            background = createInputBoxDrawable(dp, "#FFFFFF", "#CBD5E1")
+        }
+        qtyCol.addView(tvQtyLbl)
+        qtyCol.addView(etQty, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * dp).toInt() })
+
+        val priceCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val tvPriceLbl = TextView(activity).apply {
+            text = "$ السعر"
+            textSize = 13f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+        }
+        val etPrice = EditText(activity).apply {
+            setText(fmtNum(currentPrice))
+            textSize = 17f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            minHeight = (50 * dp).toInt()
+            background = createInputBoxDrawable(dp, "#FFFFFF", "#CBD5E1")
+        }
+        priceCol.addView(tvPriceLbl)
+        priceCol.addView(etPrice, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (6 * dp).toInt() })
+
+        qpRow.addView(qtyCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        qpRow.addView(priceCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (6 * dp).toInt() })
+        qtyPriceCard.addView(qpRow)
+        bodyCol.addView(qtyPriceCard)
+        addGap(bodyCol, (10 * dp).toInt())
+
+        // 4. شريط المخزون الداكن: المتوفر | المتبقي
+        val stockBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(Color.parseColor(NAVY_DARK))
+            }
+        }
+        val availCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        val tvAvailLbl = TextView(activity).apply { text = "📦 المتوفر"; textSize = 12f; setTextColor(Color.parseColor("#CBD5E1")) }
+        val tvAvailVal = TextView(activity).apply {
+            text = fmtNum(spec.availableQty)
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+        availCol.addView(tvAvailLbl); availCol.addView(tvAvailVal)
+
+        val midSep = View(activity).apply { setBackgroundColor(Color.parseColor("#475569")) }
+
+        val remCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        val tvRemLbl = TextView(activity).apply { text = "📈 المتبقي"; textSize = 12f; setTextColor(Color.parseColor("#CBD5E1")) }
+        val tvRemVal = TextView(activity).apply {
+            text = fmtNum((spec.availableQty - currentQty).coerceAtLeast(0.0))
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        }
+        remCol.addView(tvRemLbl); remCol.addView(tvRemVal)
+
+        stockBar.addView(availCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        stockBar.addView(midSep, LinearLayout.LayoutParams((1 * dp).toInt(), (28 * dp).toInt()))
+        stockBar.addView(remCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bodyCol.addView(stockBar)
+        addGap(bodyCol, (10 * dp).toInt())
+
+        // 5. كارت المجموع والإجمالي ومبلغ الخصم ونسبة الخصم
+        val totalsDiscountCard = createWhiteCard(activity, dp)
+        val totalsTopRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+
+        val sumBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding((8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(Color.parseColor(BG_SOFT_BLUE))
+                setStroke((1 * dp).toInt(), Color.parseColor("#BAE6FD"))
+            }
+        }
+        val tvSumLbl = TextView(activity).apply { text = "المجموع"; textSize = 12.5f; setTextColor(Color.parseColor(TEXT_MUTED)) }
+        val tvSumVal = TextView(activity).apply {
+            text = fmtNum(currentPrice * currentQty)
+            textSize = 17f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0284C7"))
+        }
+        sumBox.addView(tvSumLbl); sumBox.addView(tvSumVal)
+
+        val grossBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding((8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(Color.parseColor(BG_SOFT_GRAY))
+                setStroke((1 * dp).toInt(), Color.parseColor(BORDER_LIGHT))
+            }
+        }
+        val tvGrossLbl = TextView(activity).apply { text = "الإجمالي"; textSize = 12.5f; setTextColor(Color.parseColor(TEXT_MUTED)) }
+        val tvGrossVal = TextView(activity).apply {
+            text = fmtNum(currentPrice * currentQty)
+            textSize = 17f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+        }
+        grossBox.addView(tvGrossLbl); grossBox.addView(tvGrossVal)
+
+        totalsTopRow.addView(sumBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        totalsTopRow.addView(grossBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (6 * dp).toInt() })
+        totalsDiscountCard.addView(totalsTopRow)
+
+        val discRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (10 * dp).toInt(), 0, 0)
+        }
+
+        val discAmtCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val tvDiscAmtLbl = TextView(activity).apply { text = "🏷 مبلغ الخصم"; textSize = 12.5f; setTextColor(Color.parseColor(TEXT_DARK)) }
+        val etDiscAmt = EditText(activity).apply {
+            setText("0")
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            minHeight = (46 * dp).toInt()
+            background = createInputBoxDrawable(dp, "#FFFFFF", BORDER_LIGHT)
+        }
+        discAmtCol.addView(tvDiscAmtLbl)
+        discAmtCol.addView(etDiscAmt, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (4 * dp).toInt() })
+
+        val discPctCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val tvDiscPctLbl = TextView(activity).apply { text = "% نسبة الخصم %"; textSize = 12.5f; setTextColor(Color.parseColor(TEXT_DARK)) }
+        val etDiscPct = EditText(activity).apply {
+            setText("0")
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(TEXT_DARK))
+            gravity = Gravity.CENTER
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            minHeight = (46 * dp).toInt()
+            background = createInputBoxDrawable(dp, "#FFFFFF", BORDER_LIGHT)
+        }
+        discPctCol.addView(tvDiscPctLbl)
+        discPctCol.addView(etDiscPct, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (4 * dp).toInt() })
+
+        discRow.addView(discAmtCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        discRow.addView(discPctCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (6 * dp).toInt() })
+        totalsDiscountCard.addView(discRow)
+        bodyCol.addView(totalsDiscountCard)
+        addGap(bodyCol, (10 * dp).toInt())
+
+        // 6. كارت التكلفة الفعلية / متوسط التكلفة / ربح الصنف + زر «تفاصيل أكثر»
+        val profitCard = createWhiteCard(activity, dp)
+        val profitRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+
+        fun makeMetricBox(title: String, valueText: String, valColor: String, bgTint: String): Pair<LinearLayout, TextView> {
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding((4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt(), (8 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(Color.parseColor(bgTint))
+                }
+            }
+            val tvT = TextView(activity).apply { text = title; textSize = 11.5f; setTextColor(Color.parseColor(TEXT_MUTED)) }
+            val tvV = TextView(activity).apply {
+                text = valueText
+                textSize = 15f
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setTextColor(Color.parseColor(valColor))
+                setPadding(0, (2 * dp).toInt(), 0, 0)
+            }
+            box.addView(tvT); box.addView(tvV)
+            return box to tvV
+        }
+
+        val (costBox, tvCostVal) = makeMetricBox("تكلفة فعلية", fmtNum(spec.costPrice), "#0284C7", "#F0F9FF")
+        val (avgCostBox, tvAvgCostVal) = makeMetricBox("متوسط تكلفة", fmtNum(spec.avgCostPrice), "#A855F7", "#FAF5FF")
+        val (profitBox, tvProfitVal) = makeMetricBox("ربح الصنف", fmtNum(currentPrice - spec.costPrice), "#16A34A", "#F0FDF4")
+
+        profitRow.addView(costBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (4 * dp).toInt() })
+        profitRow.addView(avgCostBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (2 * dp).toInt(); marginEnd = (2 * dp).toInt() })
+        profitRow.addView(profitBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (4 * dp).toInt() })
+        profitCard.addView(profitRow)
+
+        val btnMoreDetails = TextView(activity).apply {
+            text = "⌃ تفاصيل أكثر"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E11D48"))
+            gravity = Gravity.CENTER
+            setPadding((14 * dp).toInt(), (6 * dp).toInt(), (14 * dp).toInt(), (6 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 18f * dp
+                setColor(Color.parseColor("#FFF1F2"))
+            }
+        }
+        profitCard.addView(
+            btnMoreDetails,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = (10 * dp).toInt()
+            }
+        )
+        bodyCol.addView(profitCard)
+        addGap(bodyCol, (10 * dp).toInt())
+
+        // 7. قسم التفاصيل الإضافية (آخر سعر بيع / آخر تاريخ بيع / آخر فاتورة / المديونية / حد المديونية)
+        val extraDetailsCard = createWhiteCard(activity, dp)
+
+        fun makeInfoStrip(label: String, valStr: String, bgHex: String, accentHex: String): LinearLayout {
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt())
+                background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(Color.parseColor(bgHex))
+                }
+                val tvVal = TextView(activity).apply {
+                    text = valStr
+                    textSize = 13.5f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(Color.parseColor(accentHex))
+                }
+                val tvLbl = TextView(activity).apply {
+                    text = "$label  🏷"
+                    textSize = 13f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    setTextColor(Color.parseColor(TEXT_DARK))
+                    gravity = Gravity.END
+                }
+                addView(tvVal)
+                addView(tvLbl, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+        }
+
+        val lastSaleStrip = makeInfoStrip("آخر سعر بيع", "${fmtNum(spec.lastSalePrice)} ج.م", "#FFF7ED", "#EA580C")
+        val lastDateStrip = makeInfoStrip("آخر تاريخ بيع", spec.lastSaleDate, "#EFF6FF", "#2563EB")
+        val lastInvStrip = makeInfoStrip("آخر فاتورة", spec.lastInvoiceCode, "#F0FDF4", "#16A34A")
+
+        extraDetailsCard.addView(lastSaleStrip)
+        addGap(extraDetailsCard, (8 * dp).toInt())
+        extraDetailsCard.addView(lastDateStrip)
+        addGap(extraDetailsCard, (8 * dp).toInt())
+        extraDetailsCard.addView(lastInvStrip)
+        addGap(extraDetailsCard, (10 * dp).toInt())
+
+        val debtRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        val debtLimitBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding((8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(Color.parseColor("#FFF1F2"))
+            }
+        }
+        val tvDebtLimitLbl = TextView(activity).apply { text = "حد المديونية"; textSize = 12f; setTextColor(Color.parseColor(TEXT_MUTED)) }
+        val tvDebtLimitVal = TextView(activity).apply {
+            text = fmtNum(spec.debtLimit)
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor("#E11D48"))
+        }
+        debtLimitBox.addView(tvDebtLimitLbl); debtLimitBox.addView(tvDebtLimitVal)
+
+        val debtBox = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding((8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 12f * dp
+                setColor(Color.parseColor("#EFF6FF"))
+            }
+        }
+        val tvDebtLbl = TextView(activity).apply { text = "المديونية"; textSize = 12f; setTextColor(Color.parseColor(TEXT_MUTED)) }
+        val tvDebtVal = TextView(activity).apply {
+            text = fmtNum(spec.debtAmount)
+            textSize = 16f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor("#2563EB"))
+        }
+        debtBox.addView(tvDebtLbl); debtBox.addView(tvDebtVal)
+
+        debtRow.addView(debtLimitBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = (6 * dp).toInt() })
+        debtRow.addView(debtBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = (6 * dp).toInt() })
+        extraDetailsCard.addView(debtRow)
+        bodyCol.addView(extraDetailsCard)
+
+        // دالة تحديث الواجهة والحسابات التلقائية
+        fun refreshAllCalculationsAndStyles() {
+            val subtotal = (currentPrice * currentQty).coerceAtLeast(0.0)
+            val netTotal = (subtotal - discountAmt).coerceAtLeast(0.0)
+            val remStock = (spec.availableQty - currentQty).coerceAtLeast(0.0)
+            val unitProfit = currentPrice - spec.costPrice
+
+            tvSumVal.text = if (pricesHidden) "***" else fmtNum(subtotal)
+            tvGrossVal.text = if (pricesHidden) "***" else fmtNum(netTotal)
+            tvRemVal.text = fmtNum(remStock)
+            tvCostVal.text = if (pricesHidden) "***" else fmtNum(spec.costPrice)
+            tvAvgCostVal.text = if (pricesHidden) "***" else fmtNum(spec.avgCostPrice)
+            tvProfitVal.text = if (pricesHidden) "***" else fmtNum(unitProfit)
+
+            btnTogglePrices.text = if (pricesHidden) "⌄ إظهار الأسعار" else "⌃ إخفاء الأسعار"
+            btnMoreDetails.text = if (detailsExpanded) "⌃ تفاصيل أكثر" else "⌄ تفاصيل أكثر"
+            extraDetailsCard.visibility = if (detailsExpanded) View.VISIBLE else View.GONE
+
+            orderedTiers.forEach { t ->
+                val pair = tierButtonViews[t] ?: return@forEach
+                val isSelected = t == activeTier
+                val isCostTier = t == PriceTier.COST
+                pair.first.background = GradientDrawable().apply {
+                    cornerRadius = 12f * dp
+                    setColor(
+                        when {
+                            isSelected -> Color.parseColor(GREEN_MAIN)
+                            isCostTier -> Color.parseColor(AMBER_COST)
+                            else -> Color.parseColor("#F8FAFC")
+                        }
+                    )
+                    setStroke(
+                        (1.2f * dp).toInt(),
+                        when {
+                            isSelected -> Color.parseColor(GREEN_MAIN)
+                            isCostTier -> Color.parseColor(AMBER_COST)
+                            else -> Color.parseColor(BORDER_LIGHT)
+                        }
+                    )
+                }
+                val fgColor = if (isSelected || isCostTier) Color.WHITE else Color.parseColor(TEXT_DARK)
+                (pair.first.getChildAt(0) as? TextView)?.setTextColor(fgColor)
+                pair.second.setTextColor(fgColor)
+                pair.second.text = if (pricesHidden) "***" else fmtNum(tierPricesMap[t] ?: 0.0)
+            }
+        }
+
+        orderedTiers.forEach { t ->
+            tierButtonViews[t]?.first?.setOnClickListener {
+                activeTier = t
+                currentPrice = tierPricesMap[t] ?: 0.0
+                updatingFields = true
+                etPrice.setText(fmtNum(currentPrice))
+                updatingFields = false
+                refreshAllCalculationsAndStyles()
+            }
+        }
+
+        btnTogglePrices.setOnClickListener {
+            pricesHidden = !pricesHidden
+            prefs.edit().putBoolean(KEY_HIDE_PRICES, pricesHidden).apply()
+            refreshAllCalculationsAndStyles()
+        }
+
+        btnMoreDetails.setOnClickListener {
+            detailsExpanded = !detailsExpanded
+            prefs.edit().putBoolean(KEY_EXPAND_DETAILS, detailsExpanded).apply()
+            refreshAllCalculationsAndStyles()
+        }
+
+        etQty.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingFields) return
+                currentQty = s?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                val subtotal = currentPrice * currentQty
+                if (subtotal > 0.0 && discountPct > 0.0) {
+                    updatingFields = true
+                    discountAmt = subtotal * (discountPct / 100.0)
+                    etDiscAmt.setText(fmtNum(discountAmt))
+                    updatingFields = false
+                }
+                refreshAllCalculationsAndStyles()
+            }
+        })
+
+        etPrice.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingFields) return
+                currentPrice = s?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                refreshAllCalculationsAndStyles()
+            }
+        })
+
+        etDiscAmt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingFields) return
+                discountAmt = s?.toString()?.trim()?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                val subtotal = currentPrice * currentQty
+                updatingFields = true
+                discountPct = if (subtotal > 0.0) (discountAmt / subtotal) * 100.0 else 0.0
+                etDiscPct.setText(fmtNum(discountPct))
+                updatingFields = false
+                refreshAllCalculationsAndStyles()
+            }
+        })
+
+        etDiscPct.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                if (updatingFields) return
+                discountPct = s?.toString()?.trim()?.toDoubleOrNull()?.coerceIn(0.0, 100.0) ?: 0.0
+                val subtotal = currentPrice * currentQty
+                updatingFields = true
+                discountAmt = subtotal * (discountPct / 100.0)
+                etDiscAmt.setText(fmtNum(discountAmt))
+                updatingFields = false
+                refreshAllCalculationsAndStyles()
+            }
+        })
+
+        // 8. شريط الأزرار السفلي: «إضافة للفاتورة» + «إلغاء»
+        val bottomBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt())
+            setBackgroundColor(Color.WHITE)
+        }
+
+        val btnAddInvoice = Button(activity).apply {
+            text = "🛒 إضافة للفاتورة"
+            textSize = 15.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            minHeight = (54 * dp).toInt()
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(Color.parseColor(GREEN_MAIN))
+            }
+            setOnClickListener {
+                val subtotal = (currentPrice * currentQty).coerceAtLeast(0.0)
+                val netTotal = (subtotal - discountAmt).coerceAtLeast(0.0)
+                val remStock = (spec.availableQty - currentQty).coerceAtLeast(0.0)
+                val unitProfit = currentPrice - spec.costPrice
+
+                val result = SelectedInvoiceItemResult(
+                    itemId = spec.itemId,
+                    itemName = spec.itemName,
+                    priceTierLabel = activeTier.labelAr,
+                    unitPrice = currentPrice,
+                    quantity = currentQty,
+                    discountAmount = discountAmt,
+                    discountPercent = discountPct,
+                    subtotalBeforeDiscount = subtotal,
+                    netTotal = netTotal,
+                    unitProfit = unitProfit,
+                    totalProfit = unitProfit * currentQty,
+                    remainingStock = remStock
+                )
+
+                AishaElite10GlobalTricks.logToBlackBox(
+                    actorUsername = defaultsEngine.getCurrentProfile().defaultSenderName,
+                    eventCode = "ITEM_SELECTION_MODAL_ADDED",
+                    targetId = spec.itemId,
+                    amount = netTotal,
+                    description = "إضافة الصنف (${spec.itemName}) للفاتورة • كمية ${fmtIntOrOneDec(currentQty)} • سعر ${fmtNum(currentPrice)} • إجمالي ${fmtNum(netTotal)}"
+                )
+
+                dialogRef?.dismiss()
+                onAddedToInvoice(result)
+            }
+        }
+
+        val btnCancel = Button(activity).apply {
+            text = "✕ إلغاء"
+            textSize = 15f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            setTextColor(Color.parseColor(RED_CANCEL))
+            minHeight = (54 * dp).toInt()
+            background = GradientDrawable().apply {
+                cornerRadius = 14f * dp
+                setColor(Color.WHITE)
+                setStroke((1.5f * dp).toInt(), Color.parseColor("#FCA5A5"))
+            }
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+
+        bottomBar.addView(btnAddInvoice, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f).apply { marginEnd = (8 * dp).toInt() })
+        bottomBar.addView(btnCancel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.75f))
+        outerLayout.addView(bottomBar)
+
+        refreshAllCalculationsAndStyles()
+
+        dialogRef = AlertDialog.Builder(activity)
+            .setView(outerLayout)
+            .setCancelable(true)
+            .create()
+        dialogRef?.show()
+    }
+
+    private fun createWhiteCard(activity: Activity, dp: Float): LinearLayout {
+        return LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = 16f * dp
+                setColor(Color.parseColor(BG_CARD))
+            }
+        }
+    }
+
+    private fun createInputBoxDrawable(dp: Float, fillHex: String, strokeHex: String): GradientDrawable {
+        return GradientDrawable().apply {
+            cornerRadius = 12f * dp
+            setColor(Color.parseColor(fillHex))
+            setStroke((1.2f * dp).toInt(), Color.parseColor(strokeHex))
+        }
+    }
+
+    private fun addGap(parent: LinearLayout, px: Int) {
+        parent.addView(View(parent.context), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px))
+    }
+}
