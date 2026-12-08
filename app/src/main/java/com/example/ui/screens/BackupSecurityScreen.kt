@@ -22,9 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
@@ -63,15 +61,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.data.local.AppUiAppearance
 import com.example.data.local.CompanyProfileSettings
 import com.example.data.local.DeveloperUpdatePolicy
 import com.example.data.local.HomeCardThemeConfig
-import com.example.data.local.LoginBannerConfig
 import com.example.data.local.PrinterConfigSettings
 import com.example.data.local.ScheduledAudioConfig
 import com.example.data.local.TerminalLockConfig
@@ -97,7 +92,6 @@ fun BackupSecurityScreen(
     userDisplayName: String,
     lockConfig: TerminalLockConfig,
     appearance: AppUiAppearance,
-    loginBanner: LoginBannerConfig,
     companyProfile: CompanyProfileSettings,
     printerConfig: PrinterConfigSettings,
     adminUsersState: UiState<List<AaishaAdminUser>>,
@@ -113,7 +107,6 @@ fun BackupSecurityScreen(
     onUpdateVoiceSettings: (String, String) -> Unit,
     onEnrollFacePrint: () -> Unit,
     onSaveAppearance: (AppUiAppearance) -> Unit,
-    onSaveLoginBanner: (LoginBannerConfig) -> Unit,
     onSaveHomeCardTheme: (HomeCardThemeConfig) -> Unit = {},
     onSaveScheduledAudio: (ScheduledAudioConfig) -> Unit = {},
     onTestScheduledAudio: (ScheduledAudioConfig) -> Unit = {},
@@ -147,7 +140,7 @@ fun BackupSecurityScreen(
         "الطباعة والنماذج",
         "الأمان والقفل",
         "صلاحيات المستخدمين",
-        "الثيم والإعلان",
+        "الثيم والصوت",
         "النسخ والبيانات والدعم"
     )
 
@@ -202,6 +195,7 @@ fun BackupSecurityScreen(
 
     var cleanupReport by remember { mutableStateOf("") }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var showRestoreDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         AaishaScreenHeader(
@@ -261,11 +255,9 @@ fun BackupSecurityScreen(
             )
             4 -> SettingsThemeAndBannerTab(
                 appearance = appearance,
-                loginBanner = loginBanner,
                 homeCardTheme = homeCardTheme,
                 scheduledAudio = scheduledAudio,
                 onSaveAppearance = onSaveAppearance,
-                onSaveLoginBanner = onSaveLoginBanner,
                 onSaveHomeCardTheme = onSaveHomeCardTheme,
                 onSaveScheduledAudio = onSaveScheduledAudio,
                 onTestScheduledAudio = onTestScheduledAudio
@@ -310,13 +302,14 @@ fun BackupSecurityScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("تصدير JSON")
                                 }
-                                OutlinedButton(
-                                    onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("import_json_button")
+                                Button(
+                                    onClick = { showRestoreDialog = true },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("open_restore_backups_button")
                                 ) {
-                                    Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.Filled.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("استيراد JSON")
+                                    Text("الاسترجاع", fontWeight = FontWeight.Bold)
                                 }
                             }
                             OutlinedButton(
@@ -368,7 +361,7 @@ fun BackupSecurityScreen(
                                     Icon(Icons.Filled.Lock, contentDescription = null, tint = EmeraldDark, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = "النسخ الاحتياطية محمية بالكامل؛ تم إيقاف أي حذف للباك أب إلا عبر الفورمات أو التهيئة من صفحة المطور.",
+                                        text = "النسخ الاحتياطية محمية ومخفية؛ اضغط على «الاسترجاع» لعرض ملفات الباك اب أو استعادتها.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = EmeraldDark
                                     )
@@ -380,48 +373,6 @@ fun BackupSecurityScreen(
                                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_sync_settings_button")
                             ) {
                                 Text("حفظ إعدادات المزامنة")
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    Text("النسخ السحابية المحفوظة (${cloudBackups.size})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-
-                if (cloudBackups.isEmpty()) {
-                    item {
-                        AaishaEmptyState(
-                            title = "لا توجد نسخ سحابية بعد",
-                            hint = "اضغط على «رفع نسخة سحابية الآن» لحفظ لقطة فورية لبياناتك."
-                        )
-                    }
-                } else {
-                    items(cloudBackups, key = { it.id }) { backup ->
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(backup.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        text = "${backup.itemCount} سجل • ${formatDateTime(backup.createdAt?.toDate()?.time ?: 0L)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRestoreFromJson(backup.payloadJson, backup.name) },
-                                    modifier = Modifier.testTag("restore_cloud_backup_${backup.id}")
-                                ) {
-                                    Icon(Icons.Filled.CloudDownload, contentDescription = "استرجاع النسخة", tint = EmeraldDark)
-                                }
                             }
                         }
                     }
@@ -517,41 +468,10 @@ fun BackupSecurityScreen(
                             Column(Modifier.weight(1f)) {
                                 Text("صفحة المطور المتقدمة", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    text = "إدارة التراخيص والتقويم، جدار الحماية السيبراني، وأداة الفورمات",
+                                    text = "إدارة التراخيص، جدار الحماية السيبراني، ونقل البيانات",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                            }
-                        }
-                    }
-                }
-
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                    ) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(stringResource(R.string.company_name), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(stringResource(R.string.company_slogan), style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                OutlinedButton(
-                                    onClick = { context.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:01030550754"))) },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("01030550754")
-                                }
-                                OutlinedButton(
-                                    onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/201030550754"))) },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("واتساب")
-                                }
                             }
                         }
                     }
@@ -575,6 +495,75 @@ fun BackupSecurityScreen(
                 }
             }
         }
+    }
+
+    if (showRestoreDialog) {
+        AlertDialog(
+            onDismissRequest = { showRestoreDialog = false },
+            title = { Text("الاسترجاع — ملفات الباك اب (${cloudBackups.size})", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = { restoreBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("import_json_button")
+                    ) {
+                        Icon(Icons.Filled.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("استرجاع من ملف باك اب JSON محلي")
+                    }
+
+                    if (cloudBackups.isEmpty()) {
+                        AaishaEmptyState(
+                            title = "لا توجد ملفات باك اب سحابية بعد",
+                            hint = "قم برفع نسخة سحابية أولاً لتظهر هنا عند الحاجة للاسترجاع."
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().height(260.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(cloudBackups, key = { it.id }) { backup ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(Modifier.weight(1f)) {
+                                            Text(backup.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                            Text(
+                                                text = "${backup.itemCount} سجل • ${formatDateTime(backup.createdAt?.toDate()?.time ?: 0L)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                onRestoreFromJson(backup.payloadJson, backup.name)
+                                                showRestoreDialog = false
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
+                                            modifier = Modifier.testTag("restore_cloud_backup_${backup.id}")
+                                        ) {
+                                            Icon(Icons.Filled.CloudDownload, contentDescription = "استرجاع النسخة", modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("استرجاع")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRestoreDialog = false }) { Text("إغلاق") }
+            }
+        )
     }
 
     if (showUpdateDialog) {

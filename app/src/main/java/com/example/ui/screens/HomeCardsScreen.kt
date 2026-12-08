@@ -70,11 +70,13 @@ import com.example.data.local.HomeCardThemeConfig
 import com.example.data.local.LicenseTrialState
 import com.example.data.local.LoginBannerConfig
 import com.example.data.local.SubAppSettings
+import com.example.data.local.SubAppSyncLog
 import com.example.data.model.AaishaProduct
 import com.example.data.model.TrialAllowedSystem
 import com.example.ui.components.AaishaScreenHeader
 import com.example.ui.components.CompanyContactBarcodeDialog
 import com.example.ui.components.ConnectionBadge
+import com.example.ui.components.MessageCentralPanel
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonAlert
 import com.example.ui.theme.EmeraldDark
@@ -111,6 +113,11 @@ fun HomeCardsScreen(
     hasNotificationPermission: Boolean = true,
     unreadMessagesCount: Int = 0,
     latestMessagePreview: String = "",
+    subAppSyncLogs: List<SubAppSyncLog> = emptyList(),
+    loudRepeatedAlert: String = "",
+    onToggleSyncLogChecked: (String, Boolean) -> Unit = { _, _ -> },
+    onMarkAllMessageCentralRead: () -> Unit = {},
+    onSendVoiceBroadcast3x: (String) -> Unit = {},
     onRequestNotificationPermission: () -> Unit = {},
     onDismissLowStockBanner: () -> Unit = {},
     onOpenLowStockInventory: () -> Unit = {},
@@ -419,88 +426,24 @@ fun HomeCardsScreen(
                     }
                 }
 
-                // Compact Message Center & Sub-App Sent/Received Report Strip
+                // Unified MessageCentral Dashboard (Master + Sub-App notifications)
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            OutlinedButton(
-                                onClick = onOpenMessageCenter,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (unreadMessagesCount > 0) AmberGold else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("home_message_center_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.NotificationsActive,
-                                    contentDescription = "مركز الرسائل",
-                                    tint = if (unreadMessagesCount > 0) AmberGold else RoyalBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (unreadMessagesCount > 0) "مركز الرسائل ($unreadMessagesCount)" else "مركز الرسائل",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = onOpenSentReceivedReport,
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .testTag("home_sent_received_report_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Assessment,
-                                    contentDescription = "تقرير الصادر والمستلم",
-                                    tint = RoyalBlue,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "الصادر والمستلم",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-
-                        if (latestMessagePreview.isNotBlank()) {
-                            Surface(
-                                onClick = onOpenMessageCenter,
-                                color = RoyalBlue.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "آخر تنبيه فرعي: $latestMessagePreview",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = RoyalBlue,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
-                        }
-                    }
+                    MessageCentralPanel(
+                        licenseState = licenseState,
+                        subAppSettings = subAppSettings,
+                        syncLogs = subAppSyncLogs,
+                        loudRepeatedAlert = loudRepeatedAlert,
+                        lowStockProducts = lowStockProducts,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onRequestNotificationPermission = onRequestNotificationPermission,
+                        onOpenLowStockInventory = onOpenLowStockInventory,
+                        onOpenSystem = onOpenSystem,
+                        onToggleSyncLogChecked = onToggleSyncLogChecked,
+                        onMarkAllRead = onMarkAllMessageCentralRead,
+                        onSendVoiceBroadcast3x = onSendVoiceBroadcast3x,
+                        onOpenFullMessageCenter = onOpenMessageCenter,
+                        onOpenSentReceivedReport = onOpenSentReceivedReport
+                    )
                 }
 
                 if (lowStockProducts.isNotEmpty() && !lowStockBannerDismissed) {

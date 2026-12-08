@@ -25,6 +25,7 @@ data class SellerPermissions(
     val wirelessIntercomEnabled: Boolean = true,
     val voiceRepeat3xEnabled: Boolean = true,
     val syncBulkMode: Boolean = true,
+    val allowUpdates: Boolean = true,
     val allowDiscount: Boolean = true,
     val maxDiscountPercent: Double = 25.0,
     val allowReturns: Boolean = true,
@@ -33,6 +34,9 @@ data class SellerPermissions(
 )
 
 data class SellerSessionConfig(
+    val isLoggedIn: Boolean = false,
+    val loginUsername: String = "",
+    val loginPassword: String = "",
     val isPaired: Boolean = false,
     val activationSerial: String = "",
     val masterHost: String = "",
@@ -46,7 +50,20 @@ data class SellerSessionConfig(
     val deviceStatus: String = "active", // active | frozen | off
     val lastAlertSeq: Long = 0L,
     val lastAlertMessage: String = "",
+    val updateVersionCode: Int = 2,
+    val updateVersionName: String = "2.0-seller",
+    val updateNotes: String = "",
+    val lastNotifiedUpdateCode: Int = 0,
+    val downloadedUpdateApkPath: String = "",
     val permissions: SellerPermissions = SellerPermissions()
+)
+
+data class SellerNotificationPrompt(
+    val type: String, // update | post_install | alert
+    val title: String,
+    val detail: String,
+    val versionName: String = "",
+    val suggestCloseApp: Boolean = false
 )
 
 data class SellerProduct(
@@ -89,6 +106,14 @@ data class SellerCustomer(
     val name: String,
     val phone: String,
     val pricingType: String,
+    val balance: Double
+)
+
+data class SellerSupplier(
+    val id: String,
+    val name: String,
+    val phone: String,
+    val address: String,
     val balance: Double
 )
 

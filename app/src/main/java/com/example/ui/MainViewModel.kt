@@ -358,20 +358,20 @@ class MainViewModel(
         }
         viewModelScope.launch {
             combine(
-                subAppSettings,
-                subAppSellers,
+                combine(subAppSettings, subAppSellers, companyProfile) { s, sel, prof -> Triple(s, sel, prof) },
                 productsState,
                 customersState,
-                companyProfile
-            ) { settings, sellers, prodsUi, custsUi, profile ->
+                suppliersState
+            ) { triple, prodsUi, custsUi, suppsUi ->
                 MasterBridgeSnapshot(
-                    settings = settings,
-                    sellers = sellers,
+                    settings = triple.first,
+                    sellers = triple.second,
                     products = (prodsUi as? UiState.Success)?.data ?: emptyList(),
                     customers = (custsUi as? UiState.Success)?.data ?: emptyList(),
-                    companyProfile = profile,
+                    suppliers = (suppsUi as? UiState.Success)?.data ?: emptyList(),
+                    companyProfile = triple.third,
                     alertSeq = bridgeAlertSeq.get(),
-                    alertMessage = settings.lastAlertMessage
+                    alertMessage = triple.first.lastAlertMessage
                 )
             }.collect { snapshot ->
                 masterSyncBridge.updateSnapshot(snapshot)
@@ -399,6 +399,7 @@ class MainViewModel(
                 sellers = subAppSellers.value,
                 products = (productsState.value as? UiState.Success)?.data ?: emptyList(),
                 customers = (customersState.value as? UiState.Success)?.data ?: emptyList(),
+                suppliers = (suppliersState.value as? UiState.Success)?.data ?: emptyList(),
                 companyProfile = companyProfile.value,
                 alertSeq = bridgeAlertSeq.get(),
                 alertMessage = alertMsgOverride ?: currentSettings.lastAlertMessage
@@ -1307,6 +1308,11 @@ class MainViewModel(
                     .onSuccess { savedSale ->
                         _posDraft.value = PosDraftState()
                         _lowStockBannerDismissed.value = false
+                        uiPreferences.appendSubAppSyncLog(
+                            direction = "sent",
+                            dataScope = "مبيعات",
+                            detail = "فاتورة بيع رئيسي #${savedSale.invoiceNumber} (${savedSale.total} ج.م - ${savedSale.customerName})"
+                        )
                         onComplete(savedSale)
                         _toastEvents.tryEmit("تم إتمام الفاتورة ${savedSale.invoiceNumber} وتحديث المخزن والخزينة" to false)
                         if (lockAlert != null) {
@@ -1386,6 +1392,11 @@ class MainViewModel(
                     paidAmount = paidAmount,
                     suppliers = currentSuppliers
                 ).onSuccess { savedEntry ->
+                    uiPreferences.appendSubAppSyncLog(
+                        direction = "sent",
+                        dataScope = if (isReturn) "المرتجع" else "مشتريات",
+                        detail = "${if (isReturn) "مرتجع عميل" else "فاتورة مشتريات"} #${savedEntry.invoiceNumber} ($partyName)"
+                    )
                     onComplete(savedEntry)
                     _toastEvents.tryEmit(
                         (if (isReturn) "تم حفظ مرتجع العميل ${savedEntry.invoiceNumber}"
@@ -1437,19 +1448,34 @@ class MainViewModel(
         successMessage = "تم توثيق عقد التقسيط بالضمانات بنجاح",
         onSuccess = onComplete
     ) {
-        repository.createInstallmentContract(
-            contract.copy(
-                customerName = sanitizeInput(contract.customerName),
-                guarantorName = sanitizeInput(contract.guarantorName),
-                productName = sanitizeInput(contract.productName)
-            )
+        val cleanContract = contract.copy(
+            customerName = sanitizeInput(contract.customerName),
+            guarantorName = sanitizeInput(contract.guarantorName),
+            productName = sanitizeInput(contract.productName)
         )
+        repository.createInstallmentContract(cleanContract).also { res ->
+            if (res.isSuccess) {
+                uiPreferences.appendSubAppSyncLog(
+                    direction = "sent",
+                    dataScope = "الأقساط",
+                    detail = "توثيق عقد تقسيط: ${cleanContract.customerName} (${cleanContract.productName})"
+                )
+            }
+        }
     }
 
     fun collectInstallmentPayment(contract: AaishaInstallmentContract, amountPaid: Double) = launchMutation(
         successMessage = "تم تحصيل القسط وتحديث المتبقي والخزينة"
     ) {
-        repository.collectInstallmentPayment(contract, amountPaid)
+        repository.collectInstallmentPayment(contract, amountPaid).also { res ->
+            if (res.isSuccess) {
+                uiPreferences.appendSubAppSyncLog(
+                    direction = "sent",
+                    dataScope = "خزنة",
+                    detail = "تحصيل قسط بقيمة $amountPaid ج.م من ${contract.customerName}"
+                )
+            }
+        }
     }
 
     fun deleteInstallmentContract(contractId: String) = launchMutation("تم حذف عقد التقسيط") {
@@ -1662,6 +1688,11 @@ class MainViewModel(
                     existingBackups = backups,
                     profile = profile
                 ).onSuccess { name ->
+                    uiPreferences.appendSubAppSyncLog(
+                        direction = "sent",
+                        dataScope = "النسخ الاحتياطي",
+                        detail = "رفع نسخة احتياطية سحابية: $name"
+                    )
                     _toastEvents.tryEmit("تم رفع النسخة السحابية: $name" to false)
                 }.onFailure { err ->
                     _toastEvents.tryEmit((err.localizedMessage ?: "فشل رفع النسخة") to true)
@@ -2103,6 +2134,18 @@ class MainViewModel(
         }
     }
 
+    fun markAllMessageCentralRead() {
+        viewModelScope.launch {
+            uiPreferences.markAllSubAppSyncLogsChecked()
+            _loudRepeatedAlert.value = ""
+            _toastEvents.tryEmit("تم تأكيد قراءة جميع إشعارات MessageCentral" to false)
+        }
+    }
+
+    fun dismissLoudAlert() {
+        _loudRepeatedAlert.value = ""
+    }
+
     fun dispatchLoudAlert3x(message: String, onSpeak: (String) -> Unit = {}) {
         viewModelScope.launch {
             val clean = sanitizeInput(message).trim().ifBlank { "تنبيه فوري من الإدارة للفرعي" }
@@ -2116,6 +2159,7 @@ class MainViewModel(
                     sellers = subAppSellers.value,
                     products = (productsState.value as? UiState.Success)?.data ?: emptyList(),
                     customers = (customersState.value as? UiState.Success)?.data ?: emptyList(),
+                    suppliers = (suppliersState.value as? UiState.Success)?.data ?: emptyList(),
                     companyProfile = companyProfile.value,
                     alertSeq = bridgeAlertSeq.get(),
                     alertMessage = clean

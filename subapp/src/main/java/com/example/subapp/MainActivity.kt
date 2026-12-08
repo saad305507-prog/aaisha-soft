@@ -1,10 +1,14 @@
 package com.example.subapp
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,12 +24,26 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var sellerViewModel: SellerViewModel? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ -> }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        SellerUpdateNotifier.ensureChannels(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !SellerUpdateNotifier.hasNotificationPermission(this)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
         tts = TextToSpeech(this, this)
         val viewModel = SellerViewModel(application)
+        sellerViewModel = viewModel
+        viewModel.handleNotificationIntent(intent)
 
         lifecycleScope.launch {
             viewModel.speakEvents.collect { (text, repeatCount) ->
@@ -43,6 +61,12 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
         }
 
+        lifecycleScope.launch {
+            viewModel.closeAppEvents.collect {
+                finishAndRemoveTask()
+            }
+        }
+
         val scheme = lightColorScheme(
             primary = Color(0xFF1D4ED8),
             secondary = Color(0xFF047857),
@@ -56,6 +80,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sellerViewModel?.handleNotificationIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        sellerViewModel?.onResumeAfterExternalAction()
     }
 
     override fun onInit(status: Int) {

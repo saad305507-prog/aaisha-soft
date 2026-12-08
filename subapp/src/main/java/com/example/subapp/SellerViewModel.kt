@@ -1,6 +1,9 @@
 package com.example.subapp
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +34,9 @@ class SellerViewModel(private val app: Application) {
     val customers: StateFlow<List<SellerCustomer>> = prefs.customers
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
+    val suppliers: StateFlow<List<SellerSupplier>> = prefs.suppliers
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
     val outbox: StateFlow<List<SellerPendingAction>> = prefs.outbox
         .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -43,7 +49,7 @@ class SellerViewModel(private val app: Application) {
     private val _isConnectedToMaster = MutableStateFlow(false)
     val isConnectedToMaster: StateFlow<Boolean> = _isConnectedToMaster.asStateFlow()
 
-    private val _statusBanner = MutableStateFlow("جاهز للربط بالسريل مع التطبيق الرئيسي")
+    private val _statusBanner = MutableStateFlow("جاهز للربط بالواي فاي مع التطبيق الرئيسي")
     val statusBanner: StateFlow<String> = _statusBanner.asStateFlow()
 
     private val _toastEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 16)
@@ -52,8 +58,105 @@ class SellerViewModel(private val app: Application) {
     private val _speakEvents = MutableSharedFlow<Pair<String, Int>>(extraBufferCapacity = 8)
     val speakEvents: SharedFlow<Pair<String, Int>> = _speakEvents.asSharedFlow()
 
+    private val _pendingNotificationPrompt = MutableStateFlow<SellerNotificationPrompt?>(null)
+    val pendingNotificationPrompt: StateFlow<SellerNotificationPrompt?> = _pendingNotificationPrompt.asStateFlow()
+
+    private val _closeAppEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val closeAppEvents: SharedFlow<Unit> = _closeAppEvents.asSharedFlow()
+
+    private val _localWifiIp = MutableStateFlow("")
+    val localWifiIp: StateFlow<String> = _localWifiIp.asStateFlow()
+
+    private var awaitingPostInstallClose = false
+
     init {
+        refreshLocalWifiIp()
         startLiveSyncLoop()
+    }
+
+    fun refreshLocalWifiIp() {
+        scope.launch {
+            _localWifiIp.value = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                SellerBridgeClient.getLocalWifiIp()
+            }
+        }
+    }
+
+    fun loginSeller(usernameInput: String, passwordInput: String) {
+        scope.launch {
+            val cleanUser = usernameInput.trim()
+            val cleanPass = passwordInput.trim()
+            if (cleanUser.isEmpty()) {
+                _toastEvents.tryEmit("يرجى إدخال اسم البائع أو اسم المستخدم" to true)
+                return@launch
+            }
+            if (cleanPass.length < 3) {
+                _toastEvents.tryEmit("يرجى إدخال كلمة المرور أو رمز الدخول (3 أحرف على الأقل)" to true)
+                return@launch
+            }
+
+            val cur = sessionConfig.value
+            val savedPass = cur.loginPassword.trim()
+            val isAuthorized = savedPass.isEmpty() || cleanPass == savedPass
+
+            if (!isAuthorized) {
+                _toastEvents.tryEmit("كلمة المرور غير صحيحة" to true)
+                return@launch
+            }
+
+            val updated = cur.copy(
+                isLoggedIn = true,
+                loginUsername = cleanUser,
+                loginPassword = savedPass.ifEmpty { cleanPass },
+                sellerName = cleanUser
+            )
+            prefs.saveSessionConfig(updated)
+            _toastEvents.tryEmit("مرحباً بك يا $cleanUser" to false)
+
+            // Silent background Wi-Fi sync if already configured, without ever showing a pairing screen
+            if (updated.masterHost.isNotBlank()) {
+                pullSnapshotInternal(silent = true)
+                flushPendingOutboxInternal(silent = true)
+            } else {
+                val found = SellerBridgeClient.discoverMasterOnLan(updated.activationSerial, allowAnySerialPing = true)
+                if (found != null) {
+                    prefs.saveSessionConfig(updated.copy(masterHost = found.host, masterPort = found.port, isPaired = true))
+                    pullSnapshotInternal(silent = true)
+                }
+            }
+        }
+    }
+
+    fun logoutSeller() {
+        scope.launch {
+            prefs.setLoggedIn(false)
+            _toastEvents.tryEmit("تم تسجيل الخروج بنجاح" to false)
+        }
+    }
+
+    fun fastDiscoverWifiIp(
+        onFound: (host: String, port: Int, companyName: String) -> Unit
+    ) {
+        scope.launch {
+            _isBusy.value = true
+            refreshLocalWifiIp()
+            try {
+                _statusBanner.value = "جاري فحص شبكة الواي فاي للعثور على IP الماستر..."
+                val found = SellerBridgeClient.discoverMasterOnLan(
+                    serial = sessionConfig.value.activationSerial,
+                    allowAnySerialPing = true
+                )
+                if (found != null) {
+                    onFound(found.host, found.port, found.companyName)
+                    _statusBanner.value = "تم العثور على الماستر (${found.host}:${found.port})"
+                    _toastEvents.tryEmit("تم اكتشاف عنوان IP الماستر عبر الواي فاي: ${found.host}" to false)
+                } else {
+                    _toastEvents.tryEmit("لم يتم العثور على الماستر على شبكة الواي فاي الحالية" to true)
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
     }
 
     private fun startLiveSyncLoop() {
@@ -61,7 +164,7 @@ class SellerViewModel(private val app: Application) {
             while (true) {
                 delay(4500L)
                 val cfg = sessionConfig.value
-                if (cfg.isPaired && cfg.masterHost.isNotBlank() && cfg.activationSerial.isNotBlank()) {
+                if (cfg.isPaired && cfg.masterHost.isNotBlank()) {
                     pullSnapshotInternal(silent = true)
                     flushPendingOutboxInternal(silent = true)
                 }
@@ -70,18 +173,12 @@ class SellerViewModel(private val app: Application) {
     }
 
     fun discoverAndPair(
-        serialInput: String,
         hostInput: String,
         portInput: String,
         sellerNameInput: String,
         sellerPhoneInput: String
     ) {
         scope.launch {
-            val cleanSerial = serialInput.trim()
-            if (cleanSerial.length < 6) {
-                _toastEvents.tryEmit("يرجى إدخال سريل الربط الصحيح" to true)
-                return@launch
-            }
             val cleanSellerName = sellerNameInput.trim().ifBlank { "بائع الفرع" }
             val cleanSellerPhone = sellerPhoneInput.trim()
             val port = portInput.trim().toIntOrNull() ?: SellerConstants.DEFAULT_PORT
@@ -91,8 +188,11 @@ class SellerViewModel(private val app: Application) {
                 var targetHost = hostInput.trim()
                 var targetPort = port
                 if (targetHost.isBlank()) {
-                    _statusBanner.value = "جاري البحث التلقائي عن التطبيق الرئيسي..."
-                    val discovered = SellerBridgeClient.discoverMasterOnLan(cleanSerial)
+                    _statusBanner.value = "جاري البحث السريع عبر الواي فاي عن التطبيق الرئيسي..."
+                    val discovered = SellerBridgeClient.discoverMasterOnLan(
+                        serial = sessionConfig.value.activationSerial,
+                        allowAnySerialPing = true
+                    )
                     if (discovered != null) {
                         targetHost = discovered.host
                         targetPort = discovered.port
@@ -108,14 +208,13 @@ class SellerViewModel(private val app: Application) {
                 SellerBridgeClient.pairWithMaster(
                     host = targetHost,
                     port = targetPort,
-                    serial = cleanSerial,
+                    serial = sessionConfig.value.activationSerial,
                     sellerId = existingSellerId,
                     sellerName = cleanSellerName,
                     sellerPhone = cleanSellerPhone
                 ).onSuccess { snap ->
-                    val nextConfig = SellerSessionConfig(
+                    val nextConfig = sessionConfig.value.copy(
                         isPaired = true,
-                        activationSerial = cleanSerial,
                         masterHost = targetHost,
                         masterPort = targetPort,
                         sellerId = snap.sellerId.ifBlank { existingSellerId },
@@ -127,14 +226,17 @@ class SellerViewModel(private val app: Application) {
                         deviceStatus = snap.deviceStatus,
                         lastAlertSeq = snap.alertSeq,
                         lastAlertMessage = snap.alertMessage,
+                        updateVersionCode = snap.updateVersionCode,
+                        updateVersionName = snap.updateVersionName,
+                        updateNotes = snap.updateNotes,
                         permissions = snap.permissions
                     )
                     prefs.saveSessionConfig(nextConfig)
-                    prefs.saveCatalog(snap.products, snap.customers)
-                    prefs.appendSyncLog("received", "الربط", "تم الربط الفعلي مع ${snap.companyName} ($targetHost:$targetPort)")
+                    prefs.saveCatalog(snap.products, snap.customers, snap.suppliers)
+                    prefs.appendSyncLog("received", "الربط", "تم الربط بالواي فاي مع ${snap.companyName} ($targetHost:$targetPort)")
                     _isConnectedToMaster.value = true
                     _statusBanner.value = "متصل بالماستر (${snap.companyName}) • ${snap.assignedWarehouse}"
-                    _toastEvents.tryEmit("تم ربط البائع بالتطبيق الرئيسي بالسريل بنجاح" to false)
+                    _toastEvents.tryEmit("تم ربط البائع بالتطبيق الرئيسي عبر الواي فاي بنجاح" to false)
                 }.onFailure { err ->
                     _isConnectedToMaster.value = false
                     _toastEvents.tryEmit((err.localizedMessage ?: "فشل الربط مع التطبيق الرئيسي") to true)
@@ -179,7 +281,7 @@ class SellerViewModel(private val app: Application) {
                 val cur = sessionConfig.value
                 prefs.saveSessionConfig(
                     cur.copy(
-                        isPaired = serial.isNotBlank(),
+                        isPaired = brokerHost.isNotBlank() || serial.isNotBlank(),
                         activationSerial = serial.ifBlank { cur.activationSerial },
                         masterHost = brokerHost.ifBlank { cur.masterHost },
                         masterPort = brokerPort,
@@ -205,7 +307,7 @@ class SellerViewModel(private val app: Application) {
 
     private suspend fun pullSnapshotInternal(silent: Boolean) {
         val cfg = sessionConfig.value
-        if (cfg.masterHost.isBlank() || cfg.activationSerial.isBlank()) return
+        if (cfg.masterHost.isBlank()) return
         SellerBridgeClient.pullFromMaster(
             host = cfg.masterHost,
             port = cfg.masterPort,
@@ -213,6 +315,11 @@ class SellerViewModel(private val app: Application) {
             sellerId = cfg.sellerId
         ).onSuccess { snap ->
             val prevAlertSeq = cfg.lastAlertSeq
+            val shouldNotifyUpdate = snap.permissions.allowUpdates &&
+                snap.updateVersionCode > BuildConfig.VERSION_CODE &&
+                snap.updateVersionCode > cfg.lastNotifiedUpdateCode
+            val updatedNotifiedCode = if (shouldNotifyUpdate) snap.updateVersionCode else cfg.lastNotifiedUpdateCode
+
             prefs.saveSessionConfig(
                 cfg.copy(
                     companyName = snap.companyName,
@@ -221,20 +328,43 @@ class SellerViewModel(private val app: Application) {
                     deviceStatus = snap.deviceStatus,
                     permissions = snap.permissions,
                     lastAlertSeq = snap.alertSeq,
-                    lastAlertMessage = snap.alertMessage
+                    lastAlertMessage = snap.alertMessage,
+                    updateVersionCode = snap.updateVersionCode,
+                    updateVersionName = snap.updateVersionName,
+                    updateNotes = snap.updateNotes,
+                    lastNotifiedUpdateCode = updatedNotifiedCode
                 )
             )
-            prefs.saveCatalog(snap.products, snap.customers)
+            prefs.saveCatalog(snap.products, snap.customers, snap.suppliers)
             _isConnectedToMaster.value = true
             _statusBanner.value = "متصل بالماستر (${snap.companyName}) • آخر تحديث ${nowIsoShort()}"
 
+            if (shouldNotifyUpdate) {
+                SellerUpdateNotifier.showUpdateAvailableNotification(
+                    context = app,
+                    versionCode = snap.updateVersionCode,
+                    versionName = snap.updateVersionName,
+                    notes = snap.updateNotes
+                )
+                prefs.appendSyncLog(
+                    "received",
+                    "تحديث التطبيق",
+                    "يتوفر تحديث جديد (${snap.updateVersionName}): ${snap.updateNotes}"
+                )
+            }
+
             if (snap.alertSeq > prevAlertSeq && snap.alertMessage.isNotBlank()) {
                 prefs.appendSyncLog("received", "نداء صوتي", snap.alertMessage)
+                SellerUpdateNotifier.showMasterAlertNotification(app, snap.alertMessage)
                 val repeatCount = if (snap.permissions.voiceRepeat3xEnabled) 3 else 1
                 _speakEvents.tryEmit(snap.alertMessage to repeatCount)
                 _toastEvents.tryEmit("تنبيه من الماستر: ${snap.alertMessage}" to false)
             } else if (!silent) {
-                prefs.appendSyncLog("received", "المخزن والأسعار", "تم استقبال ${snap.products.size} صنف و${snap.customers.size} عميل")
+                prefs.appendSyncLog(
+                    "received",
+                    "البيانات",
+                    "تم استقبال ${snap.products.size} صنف و${snap.customers.size} عميل و${snap.suppliers.size} مورد"
+                )
                 _toastEvents.tryEmit("تم استقبال التحديثات من التطبيق الرئيسي (${snap.products.size} صنف)" to false)
             }
         }.onFailure { err ->
@@ -402,7 +532,7 @@ class SellerViewModel(private val app: Application) {
 
     private suspend fun flushPendingOutboxInternal(silent: Boolean) {
         val cfg = sessionConfig.value
-        if (cfg.masterHost.isBlank() || cfg.activationSerial.isBlank()) {
+        if (cfg.masterHost.isBlank()) {
             if (!silent) _toastEvents.tryEmit("حُفظت العملية محلياً بانتظار الاتصال بالماستر" to false)
             return
         }
@@ -446,11 +576,142 @@ class SellerViewModel(private val app: Application) {
         }
     }
 
+    fun handleNotificationIntent(intent: Intent?) {
+        if (intent == null) return
+        val shouldOpen = intent.getBooleanExtra(SellerUpdateNotifier.EXTRA_OPEN_NOTIF_OPTIONS, false)
+        if (!shouldOpen) return
+        val type = intent.getStringExtra(SellerUpdateNotifier.EXTRA_NOTIF_TYPE).orEmpty().ifBlank { "update" }
+        val title = intent.getStringExtra(SellerUpdateNotifier.EXTRA_NOTIF_TITLE).orEmpty()
+            .ifBlank { "خيارات الإشعار وتحديث التطبيق الفرعي" }
+        val detail = intent.getStringExtra(SellerUpdateNotifier.EXTRA_NOTIF_DETAIL).orEmpty()
+            .ifBlank { sessionConfig.value.lastAlertMessage.ifBlank { "يمكنك تثبيت حزمة التحديث أو إغلاق التطبيق بعد التثبيت." } }
+        val versionName = intent.getStringExtra(SellerUpdateNotifier.EXTRA_VERSION_NAME).orEmpty()
+        val suggestClose = intent.getBooleanExtra(SellerUpdateNotifier.EXTRA_SUGGEST_CLOSE_APP, false)
+
+        _pendingNotificationPrompt.value = SellerNotificationPrompt(
+            type = type,
+            title = title,
+            detail = detail,
+            versionName = versionName,
+            suggestCloseApp = suggestClose
+        )
+        intent.removeExtra(SellerUpdateNotifier.EXTRA_OPEN_NOTIF_OPTIONS)
+    }
+
+    fun openNotificationOptionsDialog(
+        type: String = "update",
+        suggestCloseApp: Boolean = false
+    ) {
+        val cfg = sessionConfig.value
+        val detail = when {
+            suggestCloseApp -> "بعد تثبيت حزمة التحديث (.apk)، يُنصح بإغلاق التطبيق بالكامل لإتمام التحديث الكامل الصحيح."
+            cfg.updateNotes.isNotBlank() -> cfg.updateNotes
+            cfg.lastAlertMessage.isNotBlank() -> cfg.lastAlertMessage
+            else -> "يمكنك تنزيل وتثبيت حزمة التحديث (.apk) من الماستر أو من الملفات، ثم إغلاق التطبيق لإتمام التحديث."
+        }
+        _pendingNotificationPrompt.value = SellerNotificationPrompt(
+            type = type,
+            title = if (suggestCloseApp) "إتمام التحديث الكامل الصحيح" else "خيارات الإشعار والتحديث (.apk)",
+            detail = detail,
+            versionName = cfg.updateVersionName,
+            suggestCloseApp = suggestCloseApp
+        )
+    }
+
+    fun dismissNotificationPrompt() {
+        _pendingNotificationPrompt.value = null
+    }
+
+    fun onResumeAfterExternalAction() {
+        if (awaitingPostInstallClose) {
+            awaitingPostInstallClose = false
+            openNotificationOptionsDialog(type = "post_install", suggestCloseApp = true)
+        }
+    }
+
+    fun downloadAndInstallUpdate(context: Context, promptCloseAfter: Boolean = true) {
+        scope.launch {
+            val cfg = sessionConfig.value
+            if (cfg.masterHost.isBlank()) {
+                _toastEvents.tryEmit("يرجى الربط مع التطبيق الرئيسي أولاً أو اختيار ملف .apk من الجهاز" to true)
+                return@launch
+            }
+            _isBusy.value = true
+            try {
+                val destFile = SellerUpdateNotifier.getUpdateCacheFile(
+                    context = context,
+                    fileName = "aaisha_seller_v${cfg.updateVersionCode}.apk"
+                )
+                SellerBridgeClient.downloadUpdateApk(
+                    host = cfg.masterHost,
+                    port = cfg.masterPort,
+                    destFile = destFile
+                ).onSuccess { apkFile ->
+                    prefs.saveSessionConfig(cfg.copy(downloadedUpdateApkPath = apkFile.absolutePath))
+                    prefs.appendSyncLog(
+                        "received",
+                        "تحديث التطبيق",
+                        "تم تنزيل حزمة التحديث (${cfg.updateVersionName}) وجاري التثبيت"
+                    )
+                    launchDownloadedApkInstaller(context, apkFile, cfg.updateVersionName, promptCloseAfter)
+                }.onFailure { err ->
+                    _toastEvents.tryEmit((err.localizedMessage ?: "تعذر تحميل حزمة التحديث") to true)
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun installPickedApkUri(context: Context, uri: Uri, promptCloseAfter: Boolean = true) {
+        scope.launch {
+            val cached = SellerUpdateNotifier.copyPickedApkToCache(context, uri)
+            if (cached == null) {
+                _toastEvents.tryEmit("تعذر قراءة ملف حزمة التحديث (.apk) المختار" to true)
+                return@launch
+            }
+            val cfg = sessionConfig.value
+            prefs.saveSessionConfig(cfg.copy(downloadedUpdateApkPath = cached.absolutePath))
+            prefs.appendSyncLog("sent", "تحديث التطبيق", "بدء تثبيت حزمة التحديث المختارة يدوياً")
+            launchDownloadedApkInstaller(context, cached, cfg.updateVersionName, promptCloseAfter)
+        }
+    }
+
+    private fun launchDownloadedApkInstaller(
+        context: Context,
+        apkFile: java.io.File,
+        versionName: String,
+        promptCloseAfter: Boolean
+    ) {
+        when (val outcome = SellerUpdateNotifier.launchApkInstaller(context, apkFile)) {
+            is ApkInstallOutcome.LaunchedInstaller -> {
+                if (promptCloseAfter) {
+                    awaitingPostInstallClose = true
+                    SellerUpdateNotifier.showPostInstallClosePromptNotification(context, versionName)
+                }
+                _pendingNotificationPrompt.value = null
+                _toastEvents.tryEmit("تم فتح مثبّت حزمة التحديث — بعد التثبيت اضغط الإشعار لإغلاق التطبيق بالكامل" to false)
+            }
+            is ApkInstallOutcome.NeedInstallUnknownSourcesPermission -> {
+                _toastEvents.tryEmit("يرجى السماح بتثبيت التطبيقات من هذا المصدر ثم إعادة الضغط على تثبيت التحديث" to true)
+                runCatching { context.startActivity(outcome.settingsIntent) }
+            }
+            is ApkInstallOutcome.Failed -> {
+                _toastEvents.tryEmit(outcome.reason to true)
+            }
+        }
+    }
+
+    fun requestCloseApp() {
+        _pendingNotificationPrompt.value = null
+        _closeAppEvents.tryEmit(Unit)
+    }
+
     fun disconnectPairing() {
         scope.launch {
             prefs.clearPairing()
             _isConnectedToMaster.value = false
-            _toastEvents.tryEmit("تم فصل الربط — يمكنك إعادة الربط بالسريل" to false)
+            _toastEvents.tryEmit("تم فصل الربط — يمكنك إعادة الربط عبر الواي فاي من الإعدادات" to false)
         }
     }
 }

@@ -13,8 +13,8 @@ android {
     applicationId = "com.aistudio.aaishasoft.seller"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0-seller"
+    versionCode = 2
+    versionName = "2.0-seller"
   }
 
   signingConfigs {
@@ -64,6 +64,12 @@ androidComponents {
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
   implementation(libs.androidx.activity.compose)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
+  implementation(libs.androidx.camera.mlkit.vision)
+  implementation(libs.mlkit.barcode.scanning)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)

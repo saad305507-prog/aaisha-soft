@@ -222,8 +222,8 @@ data class SubAppSettings(
     val allowReports: Boolean = true,
     val allowSubWarehouseOnly: Boolean = true,
     val allowUpdates: Boolean = true,
-    val updateVersionCode: Int = 1,
-    val updateVersionName: String = "1.0-seller",
+    val updateVersionCode: Int = 2,
+    val updateVersionName: String = "2.0-seller",
     val updateNotes: String = "",
     val syncBulkMode: Boolean = true,
     val selectedScope: String = "المخزن الفرعي",
@@ -804,8 +804,8 @@ class AppUiPreferences(private val context: Context) {
             allowReports = prefs[Keys.SUB_ALLOW_REPORTS] ?: true,
             allowSubWarehouseOnly = prefs[Keys.SUB_ALLOW_SUB_WH_ONLY] ?: true,
             allowUpdates = prefs[Keys.SUB_ALLOW_UPDATES] ?: true,
-            updateVersionCode = prefs[Keys.SUB_UPDATE_VERSION_CODE] ?: 1,
-            updateVersionName = prefs[Keys.SUB_UPDATE_VERSION_NAME] ?: "1.0-seller",
+            updateVersionCode = prefs[Keys.SUB_UPDATE_VERSION_CODE] ?: 2,
+            updateVersionName = prefs[Keys.SUB_UPDATE_VERSION_NAME] ?: "2.0-seller",
             updateNotes = prefs[Keys.SUB_UPDATE_NOTES] ?: "",
             syncBulkMode = prefs[Keys.SUB_SYNC_BULK] ?: true,
             selectedScope = prefs[Keys.SUB_SELECTED_SCOPE] ?: "المخزن الفرعي",
@@ -844,8 +844,8 @@ class AppUiPreferences(private val context: Context) {
             prefs[Keys.SUB_ALLOW_REPORTS] = settings.allowReports
             prefs[Keys.SUB_ALLOW_SUB_WH_ONLY] = settings.allowSubWarehouseOnly
             prefs[Keys.SUB_ALLOW_UPDATES] = settings.allowUpdates
-            prefs[Keys.SUB_UPDATE_VERSION_CODE] = settings.updateVersionCode.coerceAtLeast(1)
-            prefs[Keys.SUB_UPDATE_VERSION_NAME] = settings.updateVersionName.trim().ifBlank { "1.0-seller" }.take(30)
+            prefs[Keys.SUB_UPDATE_VERSION_CODE] = settings.updateVersionCode.coerceAtLeast(2)
+            prefs[Keys.SUB_UPDATE_VERSION_NAME] = settings.updateVersionName.trim().ifBlank { "2.0-seller" }.take(30)
             prefs[Keys.SUB_UPDATE_NOTES] = settings.updateNotes.trim().take(400)
             prefs[Keys.SUB_SYNC_BULK] = settings.syncBulkMode
             prefs[Keys.SUB_SELECTED_SCOPE] = settings.selectedScope
@@ -922,6 +922,15 @@ class AppUiPreferences(private val context: Context) {
         context.uiAndSecurityDataStore.edit { prefs ->
             val updated = parseLogsJson(prefs[Keys.SUB_LOGS_JSON]).map {
                 if (it.id == logId) it.copy(checked = checked) else it
+            }
+            prefs[Keys.SUB_LOGS_JSON] = encodeLogsJson(updated)
+        }
+    }
+
+    suspend fun markAllSubAppSyncLogsChecked() {
+        context.uiAndSecurityDataStore.edit { prefs ->
+            val updated = parseLogsJson(prefs[Keys.SUB_LOGS_JSON]).map {
+                it.copy(checked = true)
             }
             prefs[Keys.SUB_LOGS_JSON] = encodeLogsJson(updated)
         }

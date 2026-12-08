@@ -353,7 +353,7 @@ fun SubAppSettingsScreen(
 
                         if (masterBridgeEndpoint.isNotBlank()) {
                             Surface(
-                                color = Color.White.copy(alpha = 0.14f),
+                                color = Color.White.copy(alpha = 0.16f),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -363,7 +363,7 @@ fun SubAppSettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "السيرفر الحي: $masterBridgeEndpoint • ${SubAppPackageExporter.SELLER_PACKAGE_NAME}",
+                                        text = "IP الواي فاي السريع: $masterBridgeEndpoint • ${SubAppPackageExporter.SELLER_PACKAGE_NAME}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.Bold,
@@ -371,11 +371,11 @@ fun SubAppSettingsScreen(
                                     )
                                     IconButton(
                                         onClick = onRefreshBridgeEndpoint,
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(36.dp).testTag("subapp_refresh_wifi_ip_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Sync,
-                                            contentDescription = "تحديث عنوان السيرفر",
+                                            contentDescription = "تحديث عنوان الواي فاي IP",
                                             tint = AmberGold,
                                             modifier = Modifier.size(18.dp)
                                         )

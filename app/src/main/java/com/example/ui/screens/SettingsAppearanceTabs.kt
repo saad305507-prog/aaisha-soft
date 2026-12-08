@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ColorLens
@@ -84,7 +83,6 @@ import com.example.data.local.AaishaThemePresets
 import com.example.data.local.AppUiAppearance
 import com.example.data.local.HomeCardThemeConfig
 import com.example.data.local.HomeCardThemeOptions
-import com.example.data.local.LoginBannerConfig
 import com.example.data.local.ScheduledAudioConfig
 import com.example.data.local.TerminalLockConfig
 import com.example.ui.components.FaceEnrollmentCameraDialog
@@ -379,11 +377,9 @@ fun SettingsSecurityLockTab(
 @Composable
 fun SettingsThemeAndBannerTab(
     appearance: AppUiAppearance,
-    loginBanner: LoginBannerConfig,
     homeCardTheme: HomeCardThemeConfig = HomeCardThemeConfig(),
     scheduledAudio: ScheduledAudioConfig = ScheduledAudioConfig(),
     onSaveAppearance: (AppUiAppearance) -> Unit,
-    onSaveLoginBanner: (LoginBannerConfig) -> Unit,
     onSaveHomeCardTheme: (HomeCardThemeConfig) -> Unit = {},
     onSaveScheduledAudio: (ScheduledAudioConfig) -> Unit = {},
     onTestScheduledAudio: (ScheduledAudioConfig) -> Unit = {}
@@ -404,18 +400,6 @@ fun SettingsThemeAndBannerTab(
     var displayModeExpanded by remember { mutableStateOf(false) }
     var cardStyleExpanded by remember { mutableStateOf(false) }
     var cardPaletteExpanded by remember { mutableStateOf(false) }
-
-    // Login Banner & Company Contact fields
-    var bannerEnabled by remember(loginBanner.enabled) { mutableStateOf(loginBanner.enabled) }
-    var bannerTitle by remember(loginBanner.title) { mutableStateOf(loginBanner.title) }
-    var bannerSubtitle by remember(loginBanner.subtitle) { mutableStateOf(loginBanner.subtitle) }
-    var bannerPhone by remember(loginBanner.phone) { mutableStateOf(loginBanner.phone) }
-    var bannerWhatsapp by remember(loginBanner.whatsapp) { mutableStateOf(loginBanner.whatsapp) }
-    var bannerAddress by remember(loginBanner.address) { mutableStateOf(loginBanner.address) }
-    var bannerFacebook by remember(loginBanner.facebookUrl) { mutableStateOf(loginBanner.facebookUrl) }
-    var bannerTelegram by remember(loginBanner.telegramChannelUrl) { mutableStateOf(loginBanner.telegramChannelUrl) }
-    var bannerPromo by remember(loginBanner.promoText) { mutableStateOf(loginBanner.promoText) }
-    var bannerStyle by remember(loginBanner.styleId) { mutableStateOf(loginBanner.styleId) }
 
     // Scheduled Audio state
     var audioEnabled by remember(scheduledAudio.enabled) { mutableStateOf(scheduledAudio.enabled) }
@@ -807,102 +791,6 @@ fun SettingsThemeAndBannerTab(
                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("حفظ إعدادات الرسالة الصوتية الدورية", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-
-        // 4. Login Banner & Digital Company Card Info Customizer Tool
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Campaign, contentDescription = null, tint = AmberGold)
-                        Spacer(Modifier.width(8.dp))
-                        Text("تنسيق إعلان الدخول وبيانات التواصل (باركود الشركة)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("إظهار لوحة الإعلان في واجهة الدخول")
-                        Switch(checked = bannerEnabled, onCheckedChange = { bannerEnabled = it })
-                    }
-
-                    OutlinedTextField(value = bannerTitle, onValueChange = { bannerTitle = it }, label = { Text("عنوان الإعلان الرئيسي") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = bannerSubtitle, onValueChange = { bannerSubtitle = it }, label = { Text("الوصف المختصر") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = bannerPhone, onValueChange = { bannerPhone = it }, label = { Text("هاتف") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = bannerWhatsapp, onValueChange = { bannerWhatsapp = it }, label = { Text("واتساب") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = bannerAddress, onValueChange = { bannerAddress = it }, label = { Text("عنوان الشركة / المحل (للكارت والباركود)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = bannerFacebook, onValueChange = { bannerFacebook = it }, label = { Text("رابط فيس بوك") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = bannerTelegram, onValueChange = { bannerTelegram = it }, label = { Text("قناة تليجرام") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    OutlinedTextField(value = bannerPromo, onValueChange = { bannerPromo = it }, label = { Text("العرض الترويجي / الرسالة") }, modifier = Modifier.fillMaxWidth())
-
-                    Text("خلفية الإعلان:", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("royal" to "ملكي", "emerald" to "زمردي", "gold" to "ذهبي", "night" to "ليلي").forEach { (id, label) ->
-                            FilterChip(
-                                selected = bannerStyle == id,
-                                onClick = { bannerStyle = id },
-                                label = { Text(label) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-
-                    if (bannerEnabled) {
-                        val previewBrush = when (bannerStyle) {
-                            "emerald" -> Brush.linearGradient(listOf(EmeraldDark, Color(0xFF064E3B)))
-                            "gold" -> Brush.linearGradient(listOf(Color(0xFFB45309), Color(0xFF451A03)))
-                            "night" -> Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF020617)))
-                            else -> Brush.linearGradient(listOf(RoyalBlue, Color(0xFF1E1B4B)))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(previewBrush, RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                        ) {
-                            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(bannerTitle, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-                                Text(bannerPromo, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            onSaveLoginBanner(
-                                LoginBannerConfig(
-                                    enabled = bannerEnabled,
-                                    title = bannerTitle,
-                                    subtitle = bannerSubtitle,
-                                    phone = bannerPhone,
-                                    whatsapp = bannerWhatsapp,
-                                    address = bannerAddress.trim(),
-                                    facebookUrl = bannerFacebook.trim(),
-                                    telegramChannelUrl = bannerTelegram.trim(),
-                                    promoText = bannerPromo,
-                                    styleId = bannerStyle
-                                )
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
-                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_login_banner_button")
-                    ) {
-                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("حفظ تنسيق الإعلان وبيانات التواصل")
                     }
                 }
             }

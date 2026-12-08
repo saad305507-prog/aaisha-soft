@@ -581,13 +581,13 @@ private fun AuthenticatedWorkspace(
             firewallConfig = firewallConfig,
             licenseState = licenseState,
             webRtcConfig = webRtcVoiceConfig,
-            updatePolicy = developerUpdatePolicy,
+            loginBanner = loginBanner,
             onSaveWebRtcConfig = viewModel::saveWebRtcVoiceConfig,
             onToggleLiveAudioStream = { enabled ->
                 viewModel.saveWebRtcVoiceConfig(webRtcVoiceConfig.copy(liveStreamEnabled = enabled))
                 viewModel.setAutoListenEnabled(enabled)
             },
-            onSaveUpdatePolicy = viewModel::saveDeveloperUpdatePolicy,
+            onSaveLoginBanner = viewModel::saveLoginBanner,
             onOpenSubAppSettings = {
                 showDeveloperScreen = false
                 showSettingsScreen = false
@@ -602,7 +602,6 @@ private fun AuthenticatedWorkspace(
             buildSelectiveJson = viewModel::buildSelectiveBackupJson,
             onDeleteSelectedSections = viewModel::deleteSelectedDataSections,
             onBack = { showDeveloperScreen = false },
-            onExecuteFormat = { onDone -> viewModel.formatAndRestructureDatabase(onDone) },
             onNotify = viewModel::notifyMessage
         )
         if (showExitReminderDialog) {
@@ -682,7 +681,6 @@ private fun AuthenticatedWorkspace(
                             userDisplayName = userDisplayName,
                             lockConfig = lockConfig,
                             appearance = appearance,
-                            loginBanner = loginBanner,
                             companyProfile = companyProfile,
                             printerConfig = printerConfig,
                             adminUsersState = adminUsersState,
@@ -698,7 +696,6 @@ private fun AuthenticatedWorkspace(
                             onUpdateVoiceSettings = viewModel::updateVoiceSettings,
                             onEnrollFacePrint = viewModel::enrollFacePrint,
                             onSaveAppearance = viewModel::saveAppearance,
-                            onSaveLoginBanner = viewModel::saveLoginBanner,
                             onSaveHomeCardTheme = viewModel::saveHomeCardTheme,
                             onSaveScheduledAudio = viewModel::saveScheduledAudioConfig,
                             onTestScheduledAudio = { cfg ->
@@ -754,6 +751,15 @@ private fun AuthenticatedWorkspace(
                                 unreadMessagesCount = subAppSyncLogs.count { !it.checked && it.direction == "received" },
                                 latestMessagePreview = loudRepeatedAlert.ifBlank {
                                     subAppSyncLogs.firstOrNull()?.detail ?: ""
+                                },
+                                subAppSyncLogs = subAppSyncLogs,
+                                loudRepeatedAlert = loudRepeatedAlert,
+                                onToggleSyncLogChecked = viewModel::toggleSubAppSyncLogChecked,
+                                onMarkAllMessageCentralRead = viewModel::markAllMessageCentralRead,
+                                onSendVoiceBroadcast3x = { msg ->
+                                    viewModel.dispatchLoudAlert3x(msg) { spoken ->
+                                        voiceManager.speakInstantReply(spoken, keepCommandWindowOpen = false)
+                                    }
                                 },
                                 onRequestNotificationPermission = {
                                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

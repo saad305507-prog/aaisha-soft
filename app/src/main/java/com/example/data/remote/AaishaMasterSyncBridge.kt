@@ -7,6 +7,7 @@ import com.example.data.local.SubAppSettings
 import com.example.data.model.AaishaConstants
 import com.example.data.model.AaishaCustomer
 import com.example.data.model.AaishaProduct
+import com.example.data.model.AaishaSupplier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +33,7 @@ data class MasterBridgeSnapshot(
     val sellers: List<SubAppSellerAccount> = emptyList(),
     val products: List<AaishaProduct> = emptyList(),
     val customers: List<AaishaCustomer> = emptyList(),
+    val suppliers: List<AaishaSupplier> = emptyList(),
     val companyProfile: CompanyProfileSettings = CompanyProfileSettings(),
     val alertSeq: Long = 0L,
     val alertMessage: String = ""
@@ -50,19 +52,29 @@ class AaishaMasterSyncBridge(
 
         fun resolveLocalLanIp(): String {
             return runCatching {
+                val candidates = mutableListOf<Pair<Int, String>>()
                 val interfaces = NetworkInterface.getNetworkInterfaces()
                 while (interfaces.hasMoreElements()) {
                     val nif = interfaces.nextElement()
                     if (!nif.isUp || nif.isLoopback) continue
+                    val ifName = nif.name.lowercase()
+                    if (ifName.startsWith("rmnet") || ifName.startsWith("tun") || ifName.startsWith("ppp") || ifName.startsWith("dummy")) {
+                        continue
+                    }
+                    val priority = when {
+                        ifName.startsWith("wlan") || ifName.startsWith("ap") || ifName.startsWith("wifi") -> 0
+                        ifName.startsWith("eth") || ifName.startsWith("en") -> 1
+                        else -> 2
+                    }
                     val addrs = nif.inetAddresses
                     while (addrs.hasMoreElements()) {
                         val addr = addrs.nextElement()
                         if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
-                            return addr.hostAddress ?: continue
+                            addr.hostAddress?.let { candidates.add(priority to it) }
                         }
                     }
                 }
-                "127.0.0.1"
+                candidates.minByOrNull { it.first }?.second ?: "127.0.0.1"
             }.getOrDefault("127.0.0.1")
         }
     }
@@ -111,15 +123,17 @@ class AaishaMasterSyncBridge(
                     val req = runCatching { JSONObject(text) }.getOrNull() ?: continue
                     if (req.optString("cmd") == DISCOVERY_QUERY) {
                         val incomingSerial = req.optString("serial").trim()
+                        val allowOpenDiscover = req.optBoolean("discover", false)
                         val snap = snapshotRef.get()
                         val expectedSerial = expectedSerialFor(snap.settings)
-                        if (incomingSerial == expectedSerial) {
+                        if (allowOpenDiscover || incomingSerial == expectedSerial) {
                             val host = resolveLocalLanIp()
                             val replyBytes = JSONObject().apply {
                                 put("ok", true)
                                 put("host", host)
                                 put("port", HTTP_PORT)
                                 put("companyName", snap.companyProfile.companyName)
+                                put("serialMatched", incomingSerial == expectedSerial)
                             }.toString().toByteArray(Charsets.UTF_8)
                             ds.send(DatagramPacket(replyBytes, replyBytes.size, packet.address, packet.port))
                         }
@@ -219,13 +233,16 @@ class AaishaMasterSyncBridge(
 
         if (method == "GET" && path == "/api/ping") {
             val serial = query["serial"].orEmpty().trim()
-            if (serial != expectedSerial) {
+            val allowOpenDiscover = query["discover"] == "1"
+            if (!allowOpenDiscover && serial != expectedSerial) {
                 return 403 to errorJson("السريل غير مطابق للسيرفر الرئيسي")
             }
             return 200 to JSONObject().apply {
                 put("ok", true)
+                put("host", resolveLocalLanIp())
                 put("companyName", snap.companyProfile.companyName)
                 put("port", HTTP_PORT)
+                put("serialMatched", serial == expectedSerial)
             }
         }
 
@@ -233,8 +250,9 @@ class AaishaMasterSyncBridge(
             val req = runCatching { JSONObject(bodyText) }.getOrNull()
                 ?: return 400 to errorJson("صيغة الطلب غير صالحة")
             val serial = req.optString("serial").trim()
-            if (serial != expectedSerial) {
-                return 403 to errorJson("سريل الربط غير صحيح — يرجى مطابقة سريل التطبيق الرئيسي")
+            val wifiLink = req.optBoolean("wifiLink", false)
+            if (!wifiLink && serial.isNotBlank() && serial != expectedSerial) {
+                return 403 to errorJson("تعذر مطابقة رمز الربط مع التطبيق الرئيسي")
             }
             val sellerId = req.optString("sellerId").trim().ifBlank { "sel-${System.currentTimeMillis()}" }
             val sellerName = req.optString("sellerName").trim().ifBlank { "بائع الفرع" }
@@ -246,10 +264,12 @@ class AaishaMasterSyncBridge(
 
         if (method == "GET" && path == "/api/sync/pull") {
             val serial = query["serial"].orEmpty().trim()
-            if (serial != expectedSerial) {
-                return 403 to errorJson("سريل الربط غير مطابق")
-            }
             val sellerId = query["sellerId"].orEmpty().trim()
+            val wifiLink = query["wifiLink"] == "1" || serial.isBlank()
+            val isKnownSeller = sellerId.isNotBlank() && snap.sellers.any { it.id == sellerId }
+            if (!wifiLink && !isKnownSeller && serial != expectedSerial) {
+                return 403 to errorJson("تعذر التحقق من اتصال البائع")
+            }
             return 200 to buildSnapshotResponse(snap, sellerId)
         }
 
@@ -257,15 +277,16 @@ class AaishaMasterSyncBridge(
             val req = runCatching { JSONObject(bodyText) }.getOrNull()
                 ?: return 400 to errorJson("بيانات المزامنة غير صالحة")
             val serial = req.optString("serial").trim()
-            if (serial != expectedSerial) {
-                return 403 to errorJson("سريل الربط غير مطابق — تم رفض العملية")
+            val wifiLink = req.optBoolean("wifiLink", false) || serial.isBlank()
+            val sellerId = req.optString("sellerId").trim()
+            val sellerName = req.optString("sellerName").trim().ifBlank { "بائع الفرع" }
+            val matchedSeller = snap.sellers.firstOrNull { it.id == sellerId || it.sellerName == sellerName }
+            if (!wifiLink && matchedSeller == null && serial != expectedSerial) {
+                return 403 to errorJson("تعذر التحقق من اتصال البائع — تم رفض العملية")
             }
             if (!snap.settings.masterServicesEnabled) {
                 return 403 to errorJson("تم إيقاف كافة خدمات التطبيق الرئيسي على الفرعي مؤقتاً من الإدارة")
             }
-            val sellerId = req.optString("sellerId").trim()
-            val sellerName = req.optString("sellerName").trim().ifBlank { "بائع الفرع" }
-            val matchedSeller = snap.sellers.firstOrNull { it.id == sellerId || it.sellerName == sellerName }
             if (matchedSeller != null && (!matchedSeller.enabled || matchedSeller.screenLocked || matchedSeller.deviceStatus != "active")) {
                 return 403 to errorJson("تم تجميد أو قفل حساب البائع من الإدارة")
             }
@@ -326,6 +347,18 @@ class AaishaMasterSyncBridge(
             }
         }
 
+        val suppliersArr = JSONArray().apply {
+            snap.suppliers.forEach { s ->
+                put(JSONObject().apply {
+                    put("id", s.id)
+                    put("name", s.name)
+                    put("phone", s.phone)
+                    put("address", s.address)
+                    put("balance", s.balance)
+                })
+            }
+        }
+
         val perms = JSONObject().apply {
             put("masterServicesEnabled", settings.masterServicesEnabled)
             put("allowSales", settings.masterServicesEnabled && settings.allowSales)
@@ -369,6 +402,7 @@ class AaishaMasterSyncBridge(
             put("permissions", perms)
             put("products", productsArr)
             put("customers", customersArr)
+            put("suppliers", suppliersArr)
             put("alertSeq", snap.alertSeq)
             put("alertMessage", snap.alertMessage)
         }

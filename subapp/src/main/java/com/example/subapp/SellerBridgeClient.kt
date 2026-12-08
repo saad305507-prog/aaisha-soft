@@ -1,17 +1,20 @@
 package com.example.subapp
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.Inet4Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.URL
 
 data class DiscoveredMaster(
@@ -29,34 +32,107 @@ data class MasterSyncSnapshot(
     val permissions: SellerPermissions,
     val products: List<SellerProduct>,
     val customers: List<SellerCustomer>,
+    val suppliers: List<SellerSupplier>,
     val alertSeq: Long,
-    val alertMessage: String
+    val alertMessage: String,
+    val updateVersionCode: Int,
+    val updateVersionName: String,
+    val updateNotes: String
 )
 
 object SellerBridgeClient {
 
-    suspend fun discoverMasterOnLan(serial: String): DiscoveredMaster? = withContext(Dispatchers.IO) {
-        // First probe loopback (in case Master and Seller run on the same Android device/emulator)
-        probeHttpMaster("127.0.0.1", SellerConstants.DEFAULT_PORT, serial)?.let { return@withContext it }
+    fun getLocalWifiIp(): String {
+        return runCatching {
+            val candidates = mutableListOf<Pair<Int, String>>()
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                if (name.startsWith("rmnet") || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("dummy")) {
+                    continue
+                }
+                val prio = when {
+                    name.startsWith("wlan") || name.startsWith("ap") || name.startsWith("wifi") -> 0
+                    name.startsWith("eth") || name.startsWith("en") -> 1
+                    else -> 2
+                }
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        addr.hostAddress?.let { candidates.add(prio to it) }
+                    }
+                }
+            }
+            candidates.minByOrNull { it.first }?.second ?: ""
+        }.getOrDefault("")
+    }
 
-        // Next try UDP broadcast discovery on LAN
+    private fun listBroadcastAndSubnetPrefixes(): Pair<List<String>, List<String>> {
+        val broadcasts = linkedSetOf("255.255.255.255", "192.168.43.255", "192.168.49.255", "192.168.1.255", "192.168.0.255")
+        val prefixes = linkedSetOf<String>()
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val name = nif.name.lowercase()
+                if (name.startsWith("rmnet") || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("dummy")) {
+                    continue
+                }
+                nif.interfaceAddresses.forEach { ifAddr ->
+                    val addr = ifAddr.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        ifAddr.broadcast?.hostAddress?.let { broadcasts.add(it) }
+                        val ip = addr.hostAddress ?: ""
+                        val parts = ip.split(".")
+                        if (parts.size == 4) {
+                            prefixes.add("${parts[0]}.${parts[1]}.${parts[2]}")
+                        }
+                    }
+                }
+            }
+        }
+        return broadcasts.toList() to prefixes.toList()
+    }
+
+    suspend fun discoverMasterOnLan(
+        serial: String,
+        allowAnySerialPing: Boolean = false
+    ): DiscoveredMaster? = withContext(Dispatchers.IO) {
+        // 1. Instant probe on loopback and common hotspot/router gateways
+        val fastHosts = listOf("127.0.0.1", "192.168.43.1", "192.168.49.1", "192.168.137.1")
+        for (host in fastHosts) {
+            probeHttpMaster(host, SellerConstants.DEFAULT_PORT, serial, allowAnySerialPing, timeoutMs = 350)?.let {
+                return@withContext it
+            }
+        }
+
+        val (broadcasts, prefixes) = listBroadcastAndSubnetPrefixes()
+
+        // 2. UDP broadcast discovery across all active Wi-Fi interfaces
         runCatching {
             DatagramSocket().use { socket ->
                 socket.broadcast = true
-                socket.soTimeout = 1600
+                socket.soTimeout = 700
                 val payload = JSONObject().apply {
                     put("cmd", SellerConstants.DISCOVERY_QUERY)
                     put("serial", serial.trim())
+                    put("discover", allowAnySerialPing || serial.isBlank())
                 }.toString().toByteArray(Charsets.UTF_8)
 
-                val targets = listOf(
-                    InetAddress.getByName("255.255.255.255"),
-                    InetAddress.getByName("192.168.43.1"),
-                    InetAddress.getByName("192.168.1.255")
-                )
-                targets.forEach { addr ->
+                broadcasts.forEach { bcast ->
                     runCatching {
-                        socket.send(DatagramPacket(payload, payload.size, addr, SellerConstants.DISCOVERY_UDP_PORT))
+                        socket.send(
+                            DatagramPacket(
+                                payload,
+                                payload.size,
+                                InetAddress.getByName(bcast),
+                                SellerConstants.DISCOVERY_UDP_PORT
+                            )
+                        )
                     }
                 }
 
@@ -75,15 +151,63 @@ object SellerBridgeClient {
                 }
             }
         }
-        null
+
+        // 3. Parallel Wi-Fi /24 subnet scan (fast 350ms socket connect per IP with 40 workers)
+        val localIp = getLocalWifiIp()
+        val found = java.util.concurrent.atomic.AtomicReference<DiscoveredMaster?>(null)
+        val semaphore = kotlinx.coroutines.sync.Semaphore(40)
+        kotlinx.coroutines.coroutineScope {
+            val jobs = mutableListOf<kotlinx.coroutines.Job>()
+            for (prefix in prefixes) {
+                for (lastOctet in 1..254) {
+                    val candidate = "$prefix.$lastOctet"
+                    if (candidate == localIp) continue
+                    val job = launch {
+                        if (found.get() != null) return@launch
+                        semaphore.acquire()
+                        try {
+                            if (found.get() != null) return@launch
+                            val hit = probeHttpMaster(
+                                host = candidate,
+                                port = SellerConstants.DEFAULT_PORT,
+                                serial = serial,
+                                allowAnySerialPing = allowAnySerialPing,
+                                timeoutMs = 350
+                            )
+                            if (hit != null) {
+                                found.compareAndSet(null, hit)
+                            }
+                        } finally {
+                            semaphore.release()
+                        }
+                    }
+                    jobs.add(job)
+                }
+            }
+            for (j in jobs) {
+                if (found.get() != null) {
+                    jobs.forEach { it.cancel() }
+                    break
+                }
+                j.join()
+            }
+        }
+        found.get()
     }
 
-    private fun probeHttpMaster(host: String, port: Int, serial: String): DiscoveredMaster? {
+    fun probeHttpMaster(
+        host: String,
+        port: Int,
+        serial: String,
+        allowAnySerialPing: Boolean = false,
+        timeoutMs: Int = 600
+    ): DiscoveredMaster? {
         return runCatching {
-            val url = URL("http://$host:$port/api/ping?serial=${serial.trim()}")
+            val discoverFlag = if (allowAnySerialPing || serial.isBlank()) "&discover=1" else ""
+            val url = URL("http://$host:$port/api/ping?serial=${serial.trim()}$discoverFlag")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 700
-                readTimeout = 700
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
                 requestMethod = "GET"
             }
             val code = conn.responseCode
@@ -92,8 +216,8 @@ object SellerBridgeClient {
                 val json = JSONObject(body)
                 if (json.optBoolean("ok", false)) {
                     DiscoveredMaster(
-                        host = host,
-                        port = port,
+                        host = json.optString("host").ifBlank { host },
+                        port = json.optInt("port", port),
                         companyName = json.optString("companyName", "عائشة سوفت الماستر")
                     )
                 } else null
@@ -112,13 +236,14 @@ object SellerBridgeClient {
         runCatching {
             val reqJson = JSONObject().apply {
                 put("serial", serial.trim())
+                put("wifiLink", true)
                 put("sellerId", sellerId.trim())
                 put("sellerName", sellerName.trim())
                 put("sellerPhone", sellerPhone.trim())
             }
             val resp = postJson("http://${host.trim()}:$port/api/pair", reqJson)
             if (!resp.optBoolean("ok", false)) {
-                throw IllegalStateException(resp.optString("error", "رفض السيرفر الرئيسي عملية الربط بالسريل"))
+                throw IllegalStateException(resp.optString("error", "تعذر الربط مع التطبيق الرئيسي عبر الشبكة"))
             }
             parseSnapshot(resp)
         }
@@ -131,7 +256,7 @@ object SellerBridgeClient {
         sellerId: String
     ): Result<MasterSyncSnapshot> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = URL("http://${host.trim()}:$port/api/sync/pull?serial=${serial.trim()}&sellerId=${sellerId.trim()}")
+            val url = URL("http://${host.trim()}:$port/api/sync/pull?serial=${serial.trim()}&sellerId=${sellerId.trim()}&wifiLink=1")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 3500
                 readTimeout = 5000
@@ -159,6 +284,7 @@ object SellerBridgeClient {
             val payloadObj = runCatching { JSONObject(action.payloadJson) }.getOrElse { JSONObject() }
             val reqJson = JSONObject().apply {
                 put("serial", serial.trim())
+                put("wifiLink", true)
                 put("sellerId", sellerId.trim())
                 put("sellerName", sellerName.trim())
                 put("actionId", action.id)
@@ -171,6 +297,36 @@ object SellerBridgeClient {
                 throw IllegalStateException(resp.optString("error", "فشل استقبال العملية في التطبيق الرئيسي"))
             }
             resp.optString("message", "تم الاستلام والتسجيل في التطبيق الرئيسي بنجاح")
+        }
+    }
+
+    suspend fun downloadUpdateApk(
+        host: String,
+        port: Int,
+        destFile: File
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanHost = host.trim()
+            if (cleanHost.isBlank()) throw IllegalStateException("عنوان التطبيق الرئيسي غير متاح للتحميل")
+            val url = URL("http://$cleanHost:$port/api/subapp/download.apk")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 20000
+                requestMethod = "GET"
+            }
+            if (conn.responseCode !in 200..299) {
+                throw IllegalStateException("تعذر تحميل حزمة التحديث (.apk) من الماستر (كود ${conn.responseCode})")
+            }
+            destFile.parentFile?.mkdirs()
+            conn.inputStream.use { input ->
+                destFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
+            }
+            if (!destFile.exists() || destFile.length() < 1024L) {
+                throw IllegalStateException("ملف حزمة التحديث المحمّل غير مكتمل")
+            }
+            destFile
         }
     }
 
@@ -204,6 +360,7 @@ object SellerBridgeClient {
             wirelessIntercomEnabled = permsObj.optBoolean("wirelessIntercomEnabled", true),
             voiceRepeat3xEnabled = permsObj.optBoolean("voiceRepeat3xEnabled", true),
             syncBulkMode = permsObj.optBoolean("syncBulkMode", true),
+            allowUpdates = permsObj.optBoolean("allowUpdates", true),
             allowDiscount = permsObj.optBoolean("allowDiscount", true),
             maxDiscountPercent = permsObj.optDouble("maxDiscountPercent", 25.0),
             allowReturns = permsObj.optBoolean("allowReturns", true),
@@ -245,6 +402,18 @@ object SellerBridgeClient {
             )
         }
 
+        val suppArr = resp.optJSONArray("suppliers") ?: JSONArray()
+        val suppliers = (0 until suppArr.length()).map { i ->
+            val o = suppArr.getJSONObject(i)
+            SellerSupplier(
+                id = o.optString("id"),
+                name = o.optString("name"),
+                phone = o.optString("phone"),
+                address = o.optString("address"),
+                balance = o.optDouble("balance", 0.0)
+            )
+        }
+
         return MasterSyncSnapshot(
             sellerId = resp.optString("sellerId", ""),
             companyName = resp.optString("companyName", "عائشة سوفت"),
@@ -254,8 +423,12 @@ object SellerBridgeClient {
             permissions = permissions,
             products = products,
             customers = customers,
+            suppliers = suppliers,
             alertSeq = resp.optLong("alertSeq", 0L),
-            alertMessage = resp.optString("alertMessage", "")
+            alertMessage = resp.optString("alertMessage", ""),
+            updateVersionCode = resp.optInt("updateVersionCode", 2),
+            updateVersionName = resp.optString("updateVersionName", "2.0-seller"),
+            updateNotes = resp.optString("updateNotes", "")
         )
     }
 }

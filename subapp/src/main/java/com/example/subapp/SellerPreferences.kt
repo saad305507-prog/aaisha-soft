@@ -20,6 +20,9 @@ private val Context.sellerDataStore: DataStore<Preferences> by preferencesDataSt
 class SellerPreferences(private val context: Context) {
 
     private object Keys {
+        val IS_LOGGED_IN = booleanPreferencesKey("is_logged_in")
+        val LOGIN_USERNAME = stringPreferencesKey("login_username")
+        val LOGIN_PASSWORD = stringPreferencesKey("login_password")
         val IS_PAIRED = booleanPreferencesKey("is_paired")
         val SERIAL = stringPreferencesKey("activation_serial")
         val MASTER_HOST = stringPreferencesKey("master_host")
@@ -33,6 +36,11 @@ class SellerPreferences(private val context: Context) {
         val DEVICE_STATUS = stringPreferencesKey("device_status")
         val LAST_ALERT_SEQ = longPreferencesKey("last_alert_seq")
         val LAST_ALERT_MESSAGE = stringPreferencesKey("last_alert_message")
+        val UPDATE_VERSION_CODE = intPreferencesKey("update_version_code")
+        val UPDATE_VERSION_NAME = stringPreferencesKey("update_version_name")
+        val UPDATE_NOTES = stringPreferencesKey("update_notes")
+        val LAST_NOTIFIED_UPDATE_CODE = intPreferencesKey("last_notified_update_code")
+        val DOWNLOADED_UPDATE_APK_PATH = stringPreferencesKey("downloaded_update_apk_path")
 
         val ALLOW_SALES = booleanPreferencesKey("allow_sales")
         val ALLOW_PURCHASES = booleanPreferencesKey("allow_purchases")
@@ -43,6 +51,7 @@ class SellerPreferences(private val context: Context) {
         val WIRELESS_INTERCOM = booleanPreferencesKey("wireless_intercom")
         val VOICE_REPEAT_3X = booleanPreferencesKey("voice_repeat_3x")
         val SYNC_BULK_MODE = booleanPreferencesKey("sync_bulk_mode")
+        val ALLOW_UPDATES = booleanPreferencesKey("allow_updates")
         val ALLOW_DISCOUNT = booleanPreferencesKey("allow_discount")
         val MAX_DISCOUNT_PCT = doublePreferencesKey("max_discount_pct")
         val ALLOW_RETURNS = booleanPreferencesKey("allow_returns")
@@ -51,12 +60,16 @@ class SellerPreferences(private val context: Context) {
 
         val PRODUCTS_JSON = stringPreferencesKey("products_json")
         val CUSTOMERS_JSON = stringPreferencesKey("customers_json")
+        val SUPPLIERS_JSON = stringPreferencesKey("suppliers_json")
         val OUTBOX_JSON = stringPreferencesKey("outbox_json")
         val LOGS_JSON = stringPreferencesKey("logs_json")
     }
 
     val sessionConfig: Flow<SellerSessionConfig> = context.sellerDataStore.data.map { p ->
         SellerSessionConfig(
+            isLoggedIn = p[Keys.IS_LOGGED_IN] ?: false,
+            loginUsername = p[Keys.LOGIN_USERNAME] ?: "",
+            loginPassword = p[Keys.LOGIN_PASSWORD] ?: "",
             isPaired = p[Keys.IS_PAIRED] ?: false,
             activationSerial = p[Keys.SERIAL] ?: "",
             masterHost = p[Keys.MASTER_HOST] ?: "",
@@ -70,6 +83,11 @@ class SellerPreferences(private val context: Context) {
             deviceStatus = p[Keys.DEVICE_STATUS] ?: "active",
             lastAlertSeq = p[Keys.LAST_ALERT_SEQ] ?: 0L,
             lastAlertMessage = p[Keys.LAST_ALERT_MESSAGE] ?: "",
+            updateVersionCode = p[Keys.UPDATE_VERSION_CODE] ?: 2,
+            updateVersionName = p[Keys.UPDATE_VERSION_NAME] ?: "2.0-seller",
+            updateNotes = p[Keys.UPDATE_NOTES] ?: "",
+            lastNotifiedUpdateCode = p[Keys.LAST_NOTIFIED_UPDATE_CODE] ?: 0,
+            downloadedUpdateApkPath = p[Keys.DOWNLOADED_UPDATE_APK_PATH] ?: "",
             permissions = SellerPermissions(
                 allowSales = p[Keys.ALLOW_SALES] ?: true,
                 allowPurchases = p[Keys.ALLOW_PURCHASES] ?: true,
@@ -80,6 +98,7 @@ class SellerPreferences(private val context: Context) {
                 wirelessIntercomEnabled = p[Keys.WIRELESS_INTERCOM] ?: true,
                 voiceRepeat3xEnabled = p[Keys.VOICE_REPEAT_3X] ?: true,
                 syncBulkMode = p[Keys.SYNC_BULK_MODE] ?: true,
+                allowUpdates = p[Keys.ALLOW_UPDATES] ?: true,
                 allowDiscount = p[Keys.ALLOW_DISCOUNT] ?: true,
                 maxDiscountPercent = p[Keys.MAX_DISCOUNT_PCT] ?: 25.0,
                 allowReturns = p[Keys.ALLOW_RETURNS] ?: true,
@@ -97,6 +116,10 @@ class SellerPreferences(private val context: Context) {
         parseCustomers(p[Keys.CUSTOMERS_JSON])
     }
 
+    val suppliers: Flow<List<SellerSupplier>> = context.sellerDataStore.data.map { p ->
+        parseSuppliers(p[Keys.SUPPLIERS_JSON])
+    }
+
     val outbox: Flow<List<SellerPendingAction>> = context.sellerDataStore.data.map { p ->
         parseOutbox(p[Keys.OUTBOX_JSON])
     }
@@ -107,6 +130,9 @@ class SellerPreferences(private val context: Context) {
 
     suspend fun saveSessionConfig(config: SellerSessionConfig) {
         context.sellerDataStore.edit { p ->
+            p[Keys.IS_LOGGED_IN] = config.isLoggedIn
+            p[Keys.LOGIN_USERNAME] = config.loginUsername
+            p[Keys.LOGIN_PASSWORD] = config.loginPassword
             p[Keys.IS_PAIRED] = config.isPaired
             p[Keys.SERIAL] = config.activationSerial
             p[Keys.MASTER_HOST] = config.masterHost
@@ -120,6 +146,11 @@ class SellerPreferences(private val context: Context) {
             p[Keys.DEVICE_STATUS] = config.deviceStatus
             p[Keys.LAST_ALERT_SEQ] = config.lastAlertSeq
             p[Keys.LAST_ALERT_MESSAGE] = config.lastAlertMessage
+            p[Keys.UPDATE_VERSION_CODE] = config.updateVersionCode
+            p[Keys.UPDATE_VERSION_NAME] = config.updateVersionName
+            p[Keys.UPDATE_NOTES] = config.updateNotes
+            p[Keys.LAST_NOTIFIED_UPDATE_CODE] = config.lastNotifiedUpdateCode
+            p[Keys.DOWNLOADED_UPDATE_APK_PATH] = config.downloadedUpdateApkPath
 
             p[Keys.ALLOW_SALES] = config.permissions.allowSales
             p[Keys.ALLOW_PURCHASES] = config.permissions.allowPurchases
@@ -130,6 +161,7 @@ class SellerPreferences(private val context: Context) {
             p[Keys.WIRELESS_INTERCOM] = config.permissions.wirelessIntercomEnabled
             p[Keys.VOICE_REPEAT_3X] = config.permissions.voiceRepeat3xEnabled
             p[Keys.SYNC_BULK_MODE] = config.permissions.syncBulkMode
+            p[Keys.ALLOW_UPDATES] = config.permissions.allowUpdates
             p[Keys.ALLOW_DISCOUNT] = config.permissions.allowDiscount
             p[Keys.MAX_DISCOUNT_PCT] = config.permissions.maxDiscountPercent
             p[Keys.ALLOW_RETURNS] = config.permissions.allowReturns
@@ -138,10 +170,17 @@ class SellerPreferences(private val context: Context) {
         }
     }
 
-    suspend fun saveCatalog(products: List<SellerProduct>, customers: List<SellerCustomer>) {
+    suspend fun saveCatalog(
+        products: List<SellerProduct>,
+        customers: List<SellerCustomer>,
+        suppliers: List<SellerSupplier> = emptyList()
+    ) {
         context.sellerDataStore.edit { p ->
             p[Keys.PRODUCTS_JSON] = encodeProducts(products)
             p[Keys.CUSTOMERS_JSON] = encodeCustomers(customers)
+            if (suppliers.isNotEmpty() || p[Keys.SUPPLIERS_JSON] != null) {
+                p[Keys.SUPPLIERS_JSON] = encodeSuppliers(suppliers)
+            }
         }
     }
 
@@ -171,6 +210,12 @@ class SellerPreferences(private val context: Context) {
     suspend fun clearPairing() {
         context.sellerDataStore.edit { p ->
             p[Keys.IS_PAIRED] = false
+        }
+    }
+
+    suspend fun setLoggedIn(loggedIn: Boolean) {
+        context.sellerDataStore.edit { p ->
+            p[Keys.IS_LOGGED_IN] = loggedIn
         }
     }
 
@@ -247,6 +292,37 @@ class SellerPreferences(private val context: Context) {
                 put("phone", c.phone)
                 put("pricingType", c.pricingType)
                 put("balance", c.balance)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun parseSuppliers(raw: String?): List<SellerSupplier> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                SellerSupplier(
+                    id = o.optString("id"),
+                    name = o.optString("name"),
+                    phone = o.optString("phone"),
+                    address = o.optString("address"),
+                    balance = o.optDouble("balance", 0.0)
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeSuppliers(list: List<SellerSupplier>): String {
+        val arr = JSONArray()
+        list.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("phone", s.phone)
+                put("address", s.address)
+                put("balance", s.balance)
             })
         }
         return arr.toString()

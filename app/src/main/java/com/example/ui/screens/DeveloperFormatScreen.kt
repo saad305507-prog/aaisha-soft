@@ -5,7 +5,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeveloperMode
@@ -32,7 +35,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,27 +54,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.local.DeveloperFirewallConfig
-import com.example.data.local.DeveloperUpdatePolicy
 import com.example.data.local.LicenseTrialState
+import com.example.data.local.LoginBannerConfig
 import com.example.data.local.SubAppPackageExporter
 import com.example.data.local.WebRtcVoiceSettings
 import com.example.data.model.AaishaConstants
 import com.example.ui.components.AaishaScreenHeader
-import com.example.ui.components.LicenseCalendarCard
 import com.example.ui.components.formatDateTime
 import com.example.ui.theme.AmberGold
 import com.example.ui.theme.CrimsonAlert
@@ -87,10 +89,10 @@ fun DeveloperFormatScreen(
     firewallConfig: DeveloperFirewallConfig,
     licenseState: LicenseTrialState,
     webRtcConfig: WebRtcVoiceSettings = WebRtcVoiceSettings(),
-    updatePolicy: DeveloperUpdatePolicy = DeveloperUpdatePolicy(),
+    loginBanner: LoginBannerConfig = LoginBannerConfig(),
     onSaveWebRtcConfig: (WebRtcVoiceSettings) -> Unit = {},
     onToggleLiveAudioStream: (Boolean) -> Unit = {},
-    onSaveUpdatePolicy: (DeveloperUpdatePolicy) -> Unit = {},
+    onSaveLoginBanner: (LoginBannerConfig) -> Unit = {},
     onOpenSubAppSettings: () -> Unit = {},
     onExportAndShareSubAbk: () -> Unit = {},
     onSaveFirewallConfig: (DeveloperFirewallConfig) -> Unit,
@@ -101,7 +103,6 @@ fun DeveloperFormatScreen(
     buildSelectiveJson: (Boolean, Boolean, Boolean, Boolean, Boolean) -> String,
     onDeleteSelectedSections: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onBack: () -> Unit,
-    onExecuteFormat: (onDone: () -> Unit) -> Unit,
     onNotify: (String, Boolean) -> Unit
 ) {
     BackHandler { onBack() }
@@ -109,8 +110,6 @@ fun DeveloperFormatScreen(
     val context = LocalContext.current
     var devUnlocked by remember { mutableStateOf(false) }
     var devPinInput by remember { mutableStateOf("") }
-    var completedStages by remember { mutableIntStateOf(0) }
-    var formatPinInput by remember { mutableStateOf("") }
     var showFirewallPanel by remember { mutableStateOf(false) }
     var serialDraft by remember { mutableStateOf("") }
 
@@ -120,6 +119,18 @@ fun DeveloperFormatScreen(
     var selSales by remember { mutableStateOf(false) }
     var selFinance by remember { mutableStateOf(false) }
     var showConfirmDeleteSections by remember { mutableStateOf(false) }
+
+    // Login Banner & Ad Customizer state (moved here from Backup/Theme settings)
+    var bannerEnabled by remember(loginBanner.enabled) { mutableStateOf(loginBanner.enabled) }
+    var bannerTitle by remember(loginBanner.title) { mutableStateOf(loginBanner.title) }
+    var bannerSubtitle by remember(loginBanner.subtitle) { mutableStateOf(loginBanner.subtitle) }
+    var bannerPhone by remember(loginBanner.phone) { mutableStateOf(loginBanner.phone) }
+    var bannerWhatsapp by remember(loginBanner.whatsapp) { mutableStateOf(loginBanner.whatsapp) }
+    var bannerAddress by remember(loginBanner.address) { mutableStateOf(loginBanner.address) }
+    var bannerFacebook by remember(loginBanner.facebookUrl) { mutableStateOf(loginBanner.facebookUrl) }
+    var bannerTelegram by remember(loginBanner.telegramChannelUrl) { mutableStateOf(loginBanner.telegramChannelUrl) }
+    var bannerPromo by remember(loginBanner.promoText) { mutableStateOf(loginBanner.promoText) }
+    var bannerStyle by remember(loginBanner.styleId) { mutableStateOf(loginBanner.styleId) }
 
     val exportSelectiveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -145,28 +156,12 @@ fun DeveloperFormatScreen(
     var fwRootCheck by remember(firewallConfig.rootTamperCheckEnabled) { mutableStateOf(firewallConfig.rootTamperCheckEnabled) }
     var fwIdleShield by remember(firewallConfig.idleLockShieldEnabled) { mutableStateOf(firewallConfig.idleLockShieldEnabled) }
 
-    var updLatestVersion by remember(updatePolicy.latestVersionName) { mutableStateOf(updatePolicy.latestVersionName) }
-    var updMinCode by remember(updatePolicy.minSupportedVersionCode) { mutableStateOf(updatePolicy.minSupportedVersionCode.toString()) }
-    var updForce by remember(updatePolicy.forceUpdate) { mutableStateOf(updatePolicy.forceUpdate) }
-    var updStrictSig by remember(updatePolicy.strictSignatureCheck) { mutableStateOf(updatePolicy.strictSignatureCheck) }
-    var updSmartAuto by remember(updatePolicy.smartAutoCheck) { mutableStateOf(updatePolicy.smartAutoCheck) }
-    var updNotes by remember(updatePolicy.releaseNotes) { mutableStateOf(updatePolicy.releaseNotes) }
     var exportInfo by remember { mutableStateOf(SubAppPackageExporter.inspectExportFolder(context)) }
-
-    val stages = remember {
-        listOf(
-            "المرحلة 1: التحقق من صلاحية المطور وإيقاف العمليات الجارية",
-            "المرحلة 2: أخذ لقطة تدقيق قبل الفورمات وإعادة الهيكلة",
-            "المرحلة 3: تفريغ السجلات القديمة وتنظيف المفاتيح",
-            "المرحلة 4: إعادة هيكلة وتنسيق جداول البيانات من جديد",
-            "المرحلة 5: تأكيد كلمة مرور المطور الخاصة وتطبيق التنفيذ النهائي"
-        )
-    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         AaishaScreenHeader(
             title = "صفحة المطور السرية",
-            subtitle = "التراخيص والتقويم • جدار الحماية • أداة الفورمات",
+            subtitle = "التراخيص • جدار الحماية • أداة الإعلان ونقل البيانات",
             actions = {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("developer_back_button")) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع", tint = Color.White)
@@ -240,7 +235,7 @@ fun DeveloperFormatScreen(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = EmeraldDark)
                                 Spacer(Modifier.width(8.dp))
-                                Text("أدوات التفعيل والترخيص وتقويم الصلاحية", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("أدوات التفعيل والترخيص", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 AaishaConstants.LICENSE_PLANS.forEach { plan ->
@@ -303,10 +298,6 @@ fun DeveloperFormatScreen(
                             }
                         }
                     }
-                }
-
-                item {
-                    LicenseCalendarCard(licenseState = licenseState)
                 }
 
                 // 2. Exclusive Developer Cyber Firewall Launcher & Panel
@@ -454,14 +445,103 @@ fun DeveloperFormatScreen(
                     )
                 }
                 item {
-                    DeveloperClosedWebTabCard(
-                        licenseState = licenseState,
-                        firewallConfig = firewallConfig,
-                        webRtcConfig = webRtcConfig
-                    )
-                }
-                item {
                     DeveloperItemSelectionModalCard(onNotify = onNotify)
+                }
+
+                // 2.5 Ad & Login Banner Tool (moved from Backup/Theme Settings)
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Campaign, contentDescription = null, tint = AmberGold)
+                                Spacer(Modifier.width(8.dp))
+                                Text("أداة الإعلان وبيانات التواصل (باركود الشركة)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold)
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("إظهار لوحة الإعلان في واجهة الدخول")
+                                Switch(checked = bannerEnabled, onCheckedChange = { bannerEnabled = it })
+                            }
+
+                            OutlinedTextField(value = bannerTitle, onValueChange = { bannerTitle = it }, label = { Text("عنوان الإعلان الرئيسي") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            OutlinedTextField(value = bannerSubtitle, onValueChange = { bannerSubtitle = it }, label = { Text("الوصف المختصر") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = bannerPhone, onValueChange = { bannerPhone = it }, label = { Text("هاتف") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bannerWhatsapp, onValueChange = { bannerWhatsapp = it }, label = { Text("واتساب") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(value = bannerAddress, onValueChange = { bannerAddress = it }, label = { Text("عنوان الشركة / المحل (للكارت والباركود)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = bannerFacebook, onValueChange = { bannerFacebook = it }, label = { Text("رابط فيس بوك") }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = bannerTelegram, onValueChange = { bannerTelegram = it }, label = { Text("قناة تليجرام") }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(value = bannerPromo, onValueChange = { bannerPromo = it }, label = { Text("العرض الترويجي / الرسالة") }, modifier = Modifier.fillMaxWidth())
+
+                            Text("خلفية الإعلان:", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("royal" to "ملكي", "emerald" to "زمردي", "gold" to "ذهبي", "night" to "ليلي").forEach { (id, label) ->
+                                    FilterChip(
+                                        selected = bannerStyle == id,
+                                        onClick = { bannerStyle = id },
+                                        label = { Text(label) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+
+                            if (bannerEnabled) {
+                                val previewBrush = when (bannerStyle) {
+                                    "emerald" -> Brush.linearGradient(listOf(EmeraldDark, Color(0xFF064E3B)))
+                                    "gold" -> Brush.linearGradient(listOf(Color(0xFFB45309), Color(0xFF451A03)))
+                                    "night" -> Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF020617)))
+                                    else -> Brush.linearGradient(listOf(RoyalBlue, Color(0xFF1E1B4B)))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(previewBrush, RoundedCornerShape(14.dp))
+                                        .padding(12.dp)
+                                ) {
+                                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(bannerTitle, color = Color.White, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                                        Text(bannerPromo, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                                    }
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    onSaveLoginBanner(
+                                        LoginBannerConfig(
+                                            enabled = bannerEnabled,
+                                            title = bannerTitle,
+                                            subtitle = bannerSubtitle,
+                                            phone = bannerPhone,
+                                            whatsapp = bannerWhatsapp,
+                                            address = bannerAddress.trim(),
+                                            facebookUrl = bannerFacebook.trim(),
+                                            telegramChannelUrl = bannerTelegram.trim(),
+                                            promoText = bannerPromo,
+                                            styleId = bannerStyle
+                                        )
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_login_banner_button")
+                            ) {
+                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("حفظ تنسيق الإعلان وبيانات التواصل")
+                            }
+                        }
+                    }
                 }
 
                 // 2.6 Sub-App Export Path (.apk/.abk) Inspector & Temp Cleanup
@@ -525,78 +605,6 @@ fun DeveloperFormatScreen(
                     }
                 }
 
-                // 2.7 Strict & Smart App Update Policy Configuration
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, tint = EmeraldDark)
-                                Spacer(Modifier.width(8.dp))
-                                Text("قواعد وإعدادات تحديث التطبيق (صارم وذكي)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = updLatestVersion,
-                                    onValueChange = { updLatestVersion = it },
-                                    label = { Text("أحدث إصدار") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedTextField(
-                                    value = updMinCode,
-                                    onValueChange = { updMinCode = it },
-                                    label = { Text("أدنى VersionCode") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("إلزام بالتحديث الصارم للإصدارات القديمة")
-                                Switch(checked = updForce, onCheckedChange = { updForce = it })
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("التحقق الذكي التلقائي عند الفتح")
-                                Switch(checked = updSmartAuto, onCheckedChange = { updSmartAuto = it })
-                            }
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text("التحقق الصارم من سلامة التوقيع")
-                                Switch(checked = updStrictSig, onCheckedChange = { updStrictSig = it })
-                            }
-                            OutlinedTextField(
-                                value = updNotes,
-                                onValueChange = { updNotes = it },
-                                label = { Text("ملاحظات الإصدار والتحديث") },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    onSaveUpdatePolicy(
-                                        updatePolicy.copy(
-                                            latestVersionName = updLatestVersion.trim().ifBlank { "12.6.0" },
-                                            minSupportedVersionCode = updMinCode.toIntOrNull() ?: 1,
-                                            forceUpdate = updForce,
-                                            smartAutoCheck = updSmartAuto,
-                                            strictSignatureCheck = updStrictSig,
-                                            releaseNotes = updNotes.trim()
-                                        )
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldDark),
-                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("dev_save_update_policy_button")
-                            ) {
-                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("حفظ سياسة التحديث الصارمة والذكية")
-                            }
-                        }
-                    }
-                }
-
                 // 3. Data Transfer & Selective Deletion Tool (Moved strictly to Developer Screen)
                 item {
                     Card(
@@ -643,92 +651,6 @@ fun DeveloperFormatScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("حذف المحدد")
                                 }
-                            }
-                        }
-                    }
-                }
-
-                // 4. 5-Stage Format Tool (also cleans backups on full reset)
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "أداة الفورمات والهيكلة والتنسيق (5 مراحل حماية)",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = AmberGold,
-                                fontWeight = FontWeight.Bold
-                            )
-                            stages.forEachIndexed { index, title ->
-                                val checked = index < completedStages
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { isChecked ->
-                                            if (isChecked) {
-                                                if (index == completedStages) {
-                                                    completedStages = index + 1
-                                                } else if (index > completedStages) {
-                                                    onNotify("يرجى إتمام المراحل بالترتيب من 1 إلى 5", true)
-                                                }
-                                            } else {
-                                                completedStages = index
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("format_stage_checkbox_$index")
-                                    )
-                                    Text(
-                                        text = title,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-
-                            OutlinedTextField(
-                                value = formatPinInput,
-                                onValueChange = { formatPinInput = it },
-                                label = { Text("أدخل باسورد أداة الفورمات الخاص") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                visualTransformation = PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("format_pin_input")
-                            )
-
-                            Button(
-                                onClick = {
-                                    when {
-                                        completedStages < 5 ->
-                                            onNotify("يرجى إتمام المراحل الخمس أولاً قبل التنفيذ النهائي", true)
-                                        formatPinInput.trim() != AaishaConstants.FORMAT_FIVE_STAGE_PIN ->
-                                            onNotify("باسورد الفورمات الخاص غير صحيح", true)
-                                        else -> {
-                                            onExecuteFormat {
-                                                formatPinInput = ""
-                                                completedStages = 0
-                                            }
-                                        }
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = CrimsonAlert),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                                    .testTag("execute_five_stage_format_button")
-                            ) {
-                                Icon(Icons.Filled.CleaningServices, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("تنفيذ الفورمات وإعادة الهيكلة والتنسيق", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
